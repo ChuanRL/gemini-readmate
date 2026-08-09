@@ -12,28 +12,39 @@ jobs:
       - uses: actions/checkout@v4
       
       - name: Set up Java
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@v4
         with:
-          distribution: 'zulu'
+          distribution: 'temurin'
           java-version: '17'
           
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
           channel: 'stable'
+          cache: true
           
-      - name: Create Platform Folders (Magic Step)
+      - name: Create Platform Folders
+        run: flutter create . --platforms android
+          
+      - name: Patch Android SDK versions
         run: |
-          # 因為我們本地沒有 Flutter，所以依賴 CI 自動幫我們生成 android/ ios/ 專案目錄
-          flutter create . --platforms android
-          # 強制修改 Android 編譯 SDK 版本為 34，最低支援為 28 (解決 androidx 套件衝突)
-          # 新版 Flutter 預設產生 .kts 檔案 (Kotlin Script)，所以我們要改動 build.gradle.kts
-          sed -i 's/compileSdk = flutter.compileSdkVersion/compileSdk = 34/' android/app/build.gradle.kts
+          # 2026.08 最新 camera/shared_preferences 要求 compileSdk 36
+          sed -i 's/compileSdk = flutter.compileSdkVersion/compileSdk = 36/' android/app/build.gradle.kts
           sed -i 's/minSdk = flutter.minSdkVersion/minSdk = 28/' android/app/build.gradle.kts
+          sed -i 's/targetSdk = flutter.targetSdkVersion/targetSdk = 36/' android/app/build.gradle.kts
+          echo "=== Patched build.gradle.kts ==="
+          cat android/app/build.gradle.kts
+          
+      - name: Add Camera Permission
+        run: |
+          # 在 AndroidManifest.xml 中加入相機與網路權限
+          sed -i 's|<application|<uses-permission android:name="android.permission.CAMERA"/><uses-permission android:name="android.permission.INTERNET"/><uses-permission android:name="android.permission.RECORD_AUDIO"/><application|' android/app/src/main/AndroidManifest.xml
+          echo "=== Patched AndroidManifest.xml ==="
+          cat android/app/src/main/AndroidManifest.xml
           
       - name: Install Dependencies
         run: flutter pub get
-        
+
       - name: Build APK
         run: flutter build apk --debug
         

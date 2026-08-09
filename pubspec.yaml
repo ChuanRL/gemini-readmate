@@ -11,20 +11,18 @@ dependencies:
     sdk: flutter
   flutter_localizations:
     sdk: flutter
-  flutter_riverpod: ^2.4.9
-  dio: ^5.4.0
-  camera: ^0.10.5+9
-  flutter_secure_storage: ^9.0.0
-  shared_preferences: ^2.2.2
-  audioplayers: ^5.2.1
-  permission_handler: ^11.3.0
+  flutter_riverpod: ^2.6.1
+  dio: ^5.7.0
+  camera: ^0.11.1
+  flutter_secure_storage: ^9.2.4
+  shared_preferences: ^2.5.3
+  gemini_live: ^2026.7.24
+  permission_handler: ^11.3.1
 
 dev_dependencies:
   flutter_test:
     sdk: flutter
-  flutter_lints: ^3.0.0
+  flutter_lints: ^5.0.0
 
 flutter:
   uses-material-design: true
-  # assets:
-  #   - assets/images/
