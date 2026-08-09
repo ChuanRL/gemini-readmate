@@ -27,10 +27,9 @@ jobs:
           # 因為我們本地沒有 Flutter，所以依賴 CI 自動幫我們生成 android/ ios/ 專案目錄
           flutter create . --platforms android
           # 強制修改 Android 編譯 SDK 版本為 34，最低支援為 28 (解決 androidx 套件衝突)
-          sed -i 's/compileSdk = flutter.compileSdkVersion/compileSdk = 34/' android/app/build.gradle
-          sed -i 's/compileSdkVersion flutter.compileSdkVersion/compileSdkVersion 34/' android/app/build.gradle
-          sed -i 's/minSdk = flutter.minSdkVersion/minSdk = 28/' android/app/build.gradle
-          sed -i 's/minSdkVersion flutter.minSdkVersion/minSdkVersion 28/' android/app/build.gradle
+          # 新版 Flutter 預設產生 .kts 檔案 (Kotlin Script)，所以我們要改動 build.gradle.kts
+          sed -i 's/compileSdk = flutter.compileSdkVersion/compileSdk = 34/' android/app/build.gradle.kts
+          sed -i 's/minSdk = flutter.minSdkVersion/minSdk = 28/' android/app/build.gradle.kts
           
       - name: Install Dependencies
         run: flutter pub get
