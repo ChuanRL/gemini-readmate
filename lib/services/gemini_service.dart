@@ -1,19 +1,17 @@
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:dio/dio.dart';
-import 'package:gemini_live/gemini_live.dart';
 import 'storage_service.dart';
 
 /// Gemini 服務層：
-/// 1. 動態取得最新 Flash Live 模型
-/// 2. 透過 Live API (WebSocket) 傳送圖片並接收語音串流
+/// 1. 動態取得最新 Flash 模型（不限定 live）
+/// 2. 透過 REST API (generateContent) 傳送圖片，並要求 AUDIO 回應
 class GeminiService {
   static const String _defaultBaseUrl =
       'https://generativelanguage.googleapis.com/v1beta';
 
-  static GoogleGenAI? _genAI;
-  static LiveSession? _session;
   static String? _cachedModel;
+  static CancelToken? _cancelToken;
 
   /// 隱藏的固定 Prompt（PRD 2.3 規定的嚴格 OCR 規範）
   static const String _strictOcrPrompt =
@@ -26,15 +24,13 @@ class GeminiService {
       'like "Here is the text", "Sure!", or any conversational filler.\n'
       '5. If there is no text at all, say exactly: "沒有找到文字喔"';
 
-  /// 取得 API 根路徑
   static String _getBaseUrl() {
     final custom = StorageService.getBaseUrl();
     return custom.isNotEmpty ? custom : _defaultBaseUrl;
   }
 
-  /// 動態查詢最新可用的 Flash Live 模型
-  /// 呼叫 GET /v1beta/models?key=xxx，過濾出包含 'flash' 和 'live' 的最新模型
-  static Future<String> _discoverLiveModel(String apiKey) async {
+  /// 動態查詢最新可用的 Flash 模型 (排除 live, tts 限制，找出純 flash 最高版本)
+  static Future<String> _discoverFlashModel(String apiKey) async {
     if (_cachedModel != null) return _cachedModel!;
 
     try {
@@ -43,95 +39,114 @@ class GeminiService {
       final resp = await dio.get('$baseUrl/models', queryParameters: {'key': apiKey});
       final models = (resp.data['models'] as List<dynamic>?) ?? [];
 
-      // 篩選同時包含 'flash' 和 'live' 的模型名稱
-      final liveFlashModels = models
+      // 篩選包含 'flash' 的模型名稱，並排除特定的變體以確保是標準版
+      final flashModels = models
           .map((m) => m['name'] as String)
           .where((name) {
             final lower = name.toLowerCase();
-            return lower.contains('flash') && lower.contains('live');
+            return lower.contains('flash') && !lower.contains('live') && !lower.contains('tts');
           })
           .toList();
 
-      if (liveFlashModels.isNotEmpty) {
-        // 取最後一個（通常是最新的）
-        _cachedModel = liveFlashModels.last.replaceFirst('models/', '');
+      if (flashModels.isNotEmpty) {
+        // 簡單排序以取得最高版本，例如 gemini-3.6-flash
+        flashModels.sort((a, b) => a.compareTo(b));
+        _cachedModel = flashModels.last.replaceFirst('models/', '');
+        print('[GeminiService] 選擇的 Flash 模型: $_cachedModel');
         return _cachedModel!;
       }
     } catch (_) {
-      // 網路錯誤時使用預設
+      // 忽略錯誤，走 fallback
     }
 
-    // Fallback：使用目前已知最新的 Live Flash 模型
-    _cachedModel = 'gemini-3.1-flash-live-preview';
+    // Fallback 底線：Gemini 3.6 Flash
+    _cachedModel = 'gemini-3.6-flash';
     return _cachedModel!;
   }
 
-  /// 建立 Live API 連線
-  static Future<void> connect({
+  /// 傳送圖片與 Prompt 進行單次 REST API 請求，要求文字與音訊雙重回傳
+  static Future<void> sendImageAndRead({
     required String apiKey,
-    required void Function(Uint8List audioChunk) onAudioChunk,
-    required void Function(String text) onText,
-    required void Function() onTurnComplete,
-    required void Function(String error) onError,
+    required String base64Jpeg,
+    required void Function(Uint8List audioBytes) onAudioReceived,
+    required void Function(String text) onTextReceived,
   }) async {
-    final modelName = await _discoverLiveModel(apiKey);
-    _genAI = GoogleGenAI(apiKey: apiKey);
+    final modelName = await _discoverFlashModel(apiKey);
+    final baseUrl = _getBaseUrl();
+    final url = '$baseUrl/models/$modelName:generateContent?key=$apiKey';
 
-    // 組合固定 Prompt + 使用者個性化 Prompt
     final userPrompt = StorageService.getPrompt();
     final systemInstruction = '$_strictOcrPrompt\n\nAdditional user instructions: $userPrompt';
 
-    _session = await _genAI!.live.connect(
-      LiveConnectParameters(
-        model: modelName,
-        config: GenerationConfig(
-          responseModalities: [Modality.AUDIO],
-        ),
-        systemInstruction: Content(
-          role: 'user',
-          parts: [Part(text: systemInstruction)],
-        ),
-        callbacks: LiveCallbacks(
-          onOpen: () => print('[GeminiService] ✅ Live API connected to $modelName'),
-          onMessage: (LiveServerMessage message) {
-            // 處理音訊片段
-            if (message.data != null) {
-              final audioBytes = base64Decode(message.data!);
-              onAudioChunk(audioBytes);
+    _cancelToken = CancelToken();
+
+    final dio = Dio();
+    final response = await dio.post(
+      url,
+      cancelToken: _cancelToken,
+      data: {
+        "system_instruction": {
+          "parts": [
+            {"text": systemInstruction}
+          ]
+        },
+        "contents": [
+          {
+            "role": "user",
+            "parts": [
+              {
+                "inlineData": {
+                  "mimeType": "image/jpeg",
+                  "data": base64Jpeg
+                }
+              },
+              {
+                "text": "請朗讀這張圖片中的所有文字。"
+              }
+            ]
+          }
+        ],
+        "generationConfig": {
+          // 強制要求模型回傳音訊
+          "responseModalities": ["AUDIO"],
+          "speechConfig": {
+            "voiceConfig": {
+              "prebuiltVoiceConfig": {
+                // Aoede, Charon, Fenrir, Kore, Puck
+                "voiceName": "Puck"
+              }
             }
-            // 處理文字回應
-            if (message.text != null) {
-              onText(message.text!);
-            }
-            // 回合結束
-            if (message.serverContent?.turnComplete ?? false) {
-              onTurnComplete();
-            }
-          },
-          onError: (e, s) => onError('連線錯誤：$e'),
-          onClose: (code, reason) => print('[GeminiService] 🚪 Connection closed: $reason'),
-        ),
-      ),
+          }
+        }
+      },
     );
+
+    final candidates = response.data['candidates'] as List<dynamic>?;
+    if (candidates != null && candidates.isNotEmpty) {
+      final parts = candidates[0]['content']['parts'] as List<dynamic>?;
+      if (parts != null) {
+        for (var part in parts) {
+          // 處理文字回傳
+          if (part['text'] != null) {
+            onTextReceived(part['text']);
+          }
+          // 處理音訊回傳
+          if (part['inlineData'] != null) {
+            final mime = part['inlineData']['mimeType'] as String;
+            if (mime.startsWith('audio/')) {
+              final base64Audio = part['inlineData']['data'] as String;
+              final audioBytes = base64Decode(base64Audio);
+              onAudioReceived(audioBytes);
+            }
+          }
+        }
+      }
+    }
   }
 
-  /// 傳送圖片給 Gemini（Base64 JPEG）
-  static void sendImage(String base64Jpeg) {
-    _session?.sendRealtimeInput(
-      video: Blob(mimeType: 'image/jpeg', data: base64Jpeg),
-    );
-    // 傳完圖片後，發送文字指令觸發朗讀
-    _session?.sendText('請朗讀這張圖片中的所有文字。');
+  /// 中斷進行中的請求
+  static void cancelRequest() {
+    _cancelToken?.cancel('使用者取消');
+    _cancelToken = null;
   }
-
-  /// 中斷連線
-  static void disconnect() {
-    _session?.close();
-    _session = null;
-    _genAI = null;
-    _cachedModel = null;
-  }
-
-  /// 是否已連線
-  static bool get isConnected => _session != null;
 }

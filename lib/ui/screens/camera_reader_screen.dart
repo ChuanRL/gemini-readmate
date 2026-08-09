@@ -6,7 +6,7 @@ import '../../services/gemini_service.dart';
 import '../../services/storage_service.dart';
 import 'settings_screen.dart';
 
-/// 核心畫面：相機掃描 → Gemini Live API 即時朗讀
+/// 核心畫面：相機掃描 → Gemini API 朗讀
 /// UI 狀態機：掃描中 → 朗讀中 → 已暫停 → 下一頁
 class CameraReaderScreen extends StatefulWidget {
   const CameraReaderScreen({super.key});
@@ -27,7 +27,6 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
   void initState() {
     super.initState();
     _initCamera();
-    _connectToGemini();
   }
 
   /// 初始化相機
@@ -44,56 +43,17 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
     }
   }
 
-  /// 連線到 Gemini Live API
-  Future<void> _connectToGemini() async {
-    final apiKey = await StorageService.getApiKey();
-    if (apiKey == null || apiKey.isEmpty) return;
-
-    setState(() => _isConnecting = true);
-
-    try {
-      await GeminiService.connect(
-        apiKey: apiKey,
-        onAudioChunk: (Uint8List chunk) {
-          // Gemini 回傳的 PCM 音訊片段
-          // v0.3 MVP 先不處理播放，確保串流通路正常
-          // v0.5+ 會加入 PCM 播放器
-        },
-        onText: (String text) {
-          if (mounted) {
-            setState(() {
-              _displayText += text;
-            });
-          }
-        },
-        onTurnComplete: () {
-          // Gemini 已完成一個完整的朗讀回合
-          if (mounted) {
-            setState(() => _state = ReaderState.reading);
-          }
-        },
-        onError: (String error) {
-          if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(content: Text(error)),
-            );
-          }
-        },
-      );
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('連線失敗：$e')),
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _isConnecting = false);
-    }
-  }
-
   /// 拍照並傳送給 Gemini
   Future<void> _captureAndSend() async {
     if (_controller == null || !_controller!.value.isInitialized) return;
+
+    final apiKey = await StorageService.getApiKey();
+    if (apiKey == null || apiKey.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('請先設定 API Key')),
+      );
+      return;
+    }
 
     try {
       final image = await _controller!.takePicture();
@@ -103,15 +63,36 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
       setState(() {
         _state = ReaderState.reading;
         _displayText = '';
+        _isConnecting = true;
       });
 
-      // 傳送圖片給 Gemini Live API
-      GeminiService.sendImage(base64Jpeg);
+      // 傳送圖片給 Gemini REST API
+      await GeminiService.sendImageAndRead(
+        apiKey: apiKey,
+        base64Jpeg: base64Jpeg,
+        onAudioReceived: (Uint8List audioBytes) {
+          // 收到語音資料 (PCM 或 WAV)
+          // v0.3 MVP 確保通路正常，後續實作播放器
+        },
+        onTextReceived: (String text) {
+          if (mounted) {
+            setState(() {
+              _displayText += text;
+            });
+          }
+        },
+      );
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('拍照失敗：$e')),
+          SnackBar(content: Text('處理失敗：$e')),
         );
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isConnecting = false;
+        });
       }
     }
   }
@@ -127,16 +108,18 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
 
   /// 下一頁（返回掃描模式）
   void _nextPage() {
+    GeminiService.cancelRequest(); // 取消可能還在進行的 API 請求
     setState(() {
       _state = ReaderState.scanning;
       _displayText = '';
+      _isConnecting = false;
     });
   }
 
   @override
   void dispose() {
     _controller?.dispose();
-    GeminiService.disconnect();
+    GeminiService.cancelRequest();
     super.dispose();
   }
 
@@ -179,7 +162,7 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
                     ),
             ),
 
-          // ═══ 連線中指示器 ═══
+          // ═══ 處理中指示器 ═══
           if (_isConnecting)
             Container(
               color: Colors.black45,
@@ -189,7 +172,7 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
                   children: [
                     CircularProgressIndicator(color: Colors.white),
                     SizedBox(height: 16),
-                    Text('正在連線到 Gemini...', style: TextStyle(color: Colors.white, fontSize: 18)),
+                    Text('正在與 Gemini 溝通...', style: TextStyle(color: Colors.white, fontSize: 18)),
                   ],
                 ),
               ),
@@ -221,16 +204,16 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
               right: 0,
               child: Center(
                 child: ElevatedButton(
-                  onPressed: GeminiService.isConnected ? _captureAndSend : null,
+                  onPressed: _captureAndSend,
                   style: ElevatedButton.styleFrom(
                     backgroundColor: Colors.white70,
                     padding: const EdgeInsets.all(24),
                     shape: const CircleBorder(),
                   ),
-                  child: Icon(
+                  child: const Icon(
                     Icons.camera_alt_rounded,
                     size: 40,
-                    color: GeminiService.isConnected ? Colors.brown : Colors.grey,
+                    color: Colors.brown,
                   ),
                 ),
               ),
