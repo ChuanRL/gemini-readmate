@@ -274,7 +274,14 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
             _addDebugLog('❌ 播放失敗: $e');
             _showErrorDialog('播放音訊失敗: $e\nMimeType: $mimeType\nSize: ${audioBytes.length}');
           }
+        },
       );
+
+      if (mounted) {
+        setState(() {
+          _isConnecting = false;
+        });
+      }
       _addDebugLog('API 兩階段流程完成。');
     } catch (e) {
       _addDebugLog('❌ 發生錯誤: $e');
