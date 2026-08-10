@@ -13,16 +13,20 @@ class GeminiService {
   static String? _cachedModel;
   static CancelToken? _cancelToken;
 
-  /// 結構化 Prompt：針對繁體中文直書(右至左)與跨頁殘缺頁面優化
+  /// 結構化 Prompt：基於 A/B/C 分析法則的強制過濾
   static const String _strictOcrPrompt =
-      'You are a reading assistant for children reading a Traditional Chinese book.\n'
-      'CRITICAL RULES for Vertical Text Layout (直書):\n'
-      '1. The text is written vertically and read from RIGHT to LEFT. You must transcribe the columns strictly in this right-to-left order.\n'
-      '2. Identify the PRIMARY, fully-visible page. Extract and read ONLY the complete text from this PRIMARY page.\n'
-      '3. IGNORE any partial edge fragments or single columns from an adjacent page (e.g. if the left edge shows cut-off words, ignore them entirely).\n'
-      '4. If it\'s a 2-page spread, read the right page first, then the left page.\n'
-      '5. Output ONLY the extracted text. No hallucination, guessing, preamble, or postscript.\n'
-      '6. If no text is found, say: "沒有找到文字喔"';
+      '請以「書籍中線/頁中隔」為基準，分析這張圖片的排版結構，並嚴格遵循以下 A/B/C 分類來執行文字萃取：\n\n'
+      'A. 【局部段落特寫】 (缺乏完整版面邊界時)\n'
+      '情況：畫面中主體為一個或數個完整的段落，但四周混雜著其他段落的殘缺字句。\n'
+      '行動：請你【只】辨識畫面中結構最完整的段落。四周殘缺不全的字句請一律捨棄。\n\n'
+      'B. 【雙頁展開】\n'
+      '情況：畫面包含完整的相鄰兩頁。\n'
+      '行動：請你【只】辨識這兩頁的完整文字，並在左頁與右頁的交界處，強制插入「[停頓]」標記。\n\n'
+      'C. 【單頁與殘邊】\n'
+      '情況：畫面主體是一頁完整的文字，但旁邊(左或右)夾雜了另一頁被切斷的邊緣殘字。\n'
+      '行動：請你【只】辨識那頁最完整的文字。除了該主頁之外的任何邊緣殘字，請完全捨棄。\n\n'
+      '【絕對限制】\n'
+      '利用你的分析結果執行萃取後，請直接輸出最終的純文字結果。絕對不要輸出你的分析過程，也不要加入任何前言、後語或標籤，我只需要萃取出的文字。';
 
   static String _getBaseUrl() {
     final custom = StorageService.getBaseUrl();
@@ -193,11 +197,16 @@ class GeminiService {
                 final base64Audio = part['inlineData']['data'] as String;
                 final audioBytes = base64Decode(base64Audio);
                 onAudioReceived(audioBytes, mime);
+                return; // 成功收到音訊就返回
               }
+            } else if (part['text'] != null) {
+              // 攔截到未預期的文字回傳
+              throw Exception('Gemini 拒絕生成語音，回傳文字: ${part['text']}');
             }
           }
         }
       }
+      throw Exception('API 未回傳音訊也未回傳文字');
     } on DioException catch (e) {
       String errMsg = '語音生成錯誤: ${e.message}';
       if (e.response != null) {
