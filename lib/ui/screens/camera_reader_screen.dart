@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:camera/camera.dart';
+import 'package:audioplayers/audioplayers.dart';
 import '../../services/gemini_service.dart';
 import '../../services/storage_service.dart';
 import 'settings_screen.dart';
@@ -19,6 +20,7 @@ enum ReaderState { scanning, reading, paused }
 
 class _CameraReaderScreenState extends State<CameraReaderScreen> {
   CameraController? _controller;
+  final AudioPlayer _audioPlayer = AudioPlayer();
   ReaderState _state = ReaderState.scanning;
   String _displayText = '';
   bool _isConnecting = false;
@@ -74,6 +76,30 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
         ],
       ),
     );
+  }
+
+  /// 產生 WAV 標頭以供播放器讀取 Raw PCM
+  Uint8List _addWavHeader(Uint8List pcmData, int sampleRate, int channels) {
+    int byteRate = sampleRate * channels * 2;
+    var header = ByteData(44);
+    header.setUint32(0, 0x52494646, Endian.big); // "RIFF"
+    header.setUint32(4, 36 + pcmData.length, Endian.little);
+    header.setUint32(8, 0x57415645, Endian.big); // "WAVE"
+    header.setUint32(12, 0x666D7420, Endian.big); // "fmt "
+    header.setUint32(16, 16, Endian.little); // chunk size
+    header.setUint16(20, 1, Endian.little); // audio format (PCM)
+    header.setUint16(22, channels, Endian.little);
+    header.setUint32(24, sampleRate, Endian.little);
+    header.setUint32(28, byteRate, Endian.little);
+    header.setUint16(32, channels * 2, Endian.little); // block align
+    header.setUint16(34, 16, Endian.little); // bits per sample
+    header.setUint32(36, 0x64617461, Endian.big); // "data"
+    header.setUint32(40, pcmData.length, Endian.little);
+
+    var wavBytes = Uint8List(44 + pcmData.length);
+    wavBytes.setRange(0, 44, header.buffer.asUint8List());
+    wavBytes.setRange(44, wavBytes.length, pcmData);
+    return wavBytes;
   }
 
   /// 啟動影像串流進行穩定度偵測
@@ -176,8 +202,10 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
       await GeminiService.sendImageAndRead(
         apiKey: apiKey,
         base64Jpeg: base64Jpeg,
-        onAudioReceived: (Uint8List audioBytes) {
-          // 收到語音資料 (PCM 或 WAV)
+        onAudioReceived: (Uint8List audioBytes) async {
+          // Gemini 預設回傳 24kHz 16-bit 單聲道 PCM
+          final wavData = _addWavHeader(audioBytes, 24000, 1);
+          await _audioPlayer.play(BytesSource(wavData));
         },
         onTextReceived: (String text) {
           if (mounted) {
@@ -205,16 +233,19 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
   }
 
   /// 暫停 / 繼續
-  void _togglePause() {
-    setState(() {
-      _state = _state == ReaderState.paused
-          ? ReaderState.reading
-          : ReaderState.paused;
-    });
+  void _togglePause() async {
+    if (_state == ReaderState.paused) {
+      await _audioPlayer.resume();
+      setState(() => _state = ReaderState.reading);
+    } else {
+      await _audioPlayer.pause();
+      setState(() => _state = ReaderState.paused);
+    }
   }
 
   /// 下一頁（返回掃描模式）
-  void _nextPage() {
+  void _nextPage() async {
+    await _audioPlayer.stop();
     GeminiService.cancelRequest(); // 取消可能還在進行的 API 請求
     setState(() {
       _state = ReaderState.scanning;
@@ -230,6 +261,7 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
       _controller?.stopImageStream();
     }
     _controller?.dispose();
+    _audioPlayer.dispose();
     GeminiService.cancelRequest();
     super.dispose();
   }

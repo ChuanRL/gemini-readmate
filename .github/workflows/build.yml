@@ -5,6 +5,9 @@ on:
     branches: [ "main", "master" ]
   workflow_dispatch:
 
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -54,10 +57,10 @@ jobs:
         run: flutter build apk --debug
         
       - name: Rename APK
-        run: mv build/app/outputs/flutter-apk/app-debug.apk build/app/outputs/flutter-apk/GeminiReadMate-v0.3.2.apk
+        run: mv build/app/outputs/flutter-apk/app-debug.apk build/app/outputs/flutter-apk/GeminiReadMate-v0.3.3.apk
         
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: GeminiReadMate-APK
-          path: build/app/outputs/flutter-apk/GeminiReadMate-v0.3.2.apk
+          path: build/app/outputs/flutter-apk/GeminiReadMate-v0.3.3.apk

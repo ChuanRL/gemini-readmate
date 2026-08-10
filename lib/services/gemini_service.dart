@@ -13,16 +13,16 @@ class GeminiService {
   static String? _cachedModel;
   static CancelToken? _cancelToken;
 
-  /// 隱藏的固定 Prompt（PRD 2.3 規定的嚴格 OCR 規範）
+  /// 精簡化 Prompt：處理殘缺頁面與雙頁面，避免 AI 幻覺
   static const String _strictOcrPrompt =
-      'You are a strict reading assistant. When you receive an image of a book page, '
-      'do the following:\n'
-      '1. Extract ONLY the text present in the image. Do not summarize, interpret, or add commentary.\n'
-      '2. No Hallucination: Do not guess, complete, or fix any words.\n'
-      '3. Read the extracted text aloud in a warm, expressive, child-friendly voice.\n'
-      '4. No Preamble or Postscript: Start reading immediately. Do NOT include phrases '
-      'like "Here is the text", "Sure!", or any conversational filler.\n'
-      '5. If there is no text at all, say exactly: "沒有找到文字喔"';
+      'You are a reading assistant for children.\n'
+      'Rules:\n'
+      '1. Extract and read ONLY the complete text from the image.\n'
+      '2. If there is a full page and fragments of another, IGNORE the fragments.\n'
+      '3. If it\'s a partial page, read ONLY complete paragraphs.\n'
+      '4. If it\'s a 2-page spread, read both pages in order.\n'
+      '5. No hallucination, guessing, preamble, or postscript. Just the text.\n'
+      '6. If no text is found, say: "沒有找到文字喔"';
 
   static String _getBaseUrl() {
     final custom = StorageService.getBaseUrl();
