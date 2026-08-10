@@ -3,30 +3,15 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'storage_service.dart';
 
-/// Gemini 服務層：
-/// 1. 動態取得最新 Flash 模型（不限定 live）
-/// 2. 透過 REST API (generateContent) 傳送圖片，並要求 AUDIO 回應
+/// Gemini 服務層 (2026 最優化單次聚合架構)：
+/// 1. 第一階段 OCR：使用 JSON Schema 與 2D 座標進行物理裁切
+/// 2. 第二階段 TTS：純文字端點，摒棄 system_instruction 避免幻覺
 class GeminiService {
   static const String _defaultBaseUrl =
       'https://generativelanguage.googleapis.com/v1beta';
 
   static String? _cachedModel;
   static CancelToken? _cancelToken;
-
-  /// 結構化 Prompt：基於 A/B/C 分析法則的強制過濾
-  static const String _strictOcrPrompt =
-      '請以「書籍中線/頁中隔」為基準，分析這張圖片的排版結構，並嚴格遵循以下 A/B/C 分類來執行文字萃取：\n\n'
-      'A. 【局部段落特寫】 (缺乏完整版面邊界時)\n'
-      '情況：畫面中主體為一個或數個完整的段落，但四周混雜著其他段落的殘缺字句。\n'
-      '行動：請你【只】辨識畫面中結構最完整的段落。四周殘缺不全的字句請一律捨棄。\n\n'
-      'B. 【雙頁展開】\n'
-      '情況：畫面包含完整的相鄰兩頁。\n'
-      '行動：請你【只】辨識這兩頁的完整文字，並在左頁與右頁的交界處，強制插入「[停頓]」標記。\n\n'
-      'C. 【單頁與殘邊】\n'
-      '情況：畫面主體是一頁完整的文字，但旁邊(左或右)夾雜了另一頁被切斷的邊緣殘字。\n'
-      '行動：請你【只】辨識那頁最完整的文字。除了該主頁之外的任何邊緣殘字，請完全捨棄。\n\n'
-      '【絕對限制】\n'
-      '利用你的分析結果執行萃取後，請直接輸出最終的純文字結果。絕對不要輸出你的分析過程，也不要加入任何前言、後語或標籤，我只需要萃取出的文字。';
 
   static String _getBaseUrl() {
     final custom = StorageService.getBaseUrl();
@@ -43,7 +28,6 @@ class GeminiService {
       final resp = await dio.get('$baseUrl/models', queryParameters: {'key': apiKey});
       final models = (resp.data['models'] as List<dynamic>?) ?? [];
 
-      // 篩選包含 'flash' 的模型名稱，並排除特定的變體以確保是標準版且有免費額度
       final flashModels = models
           .map((m) => m['name'] as String)
           .where((name) {
@@ -51,12 +35,11 @@ class GeminiService {
             return lower.contains('flash') && 
                    !lower.contains('live') && 
                    !lower.contains('tts') && 
-                   !lower.contains('omni'); // omni 免費額度為 0，必須排除
+                   !lower.contains('omni');
           })
           .toList();
 
       if (flashModels.isNotEmpty) {
-        // 簡單排序以取得最高版本，例如 gemini-3.6-flash
         flashModels.sort((a, b) => a.compareTo(b));
         _cachedModel = flashModels.last.replaceFirst('models/', '');
         print('[GeminiService] 選擇的 Flash 模型: $_cachedModel');
@@ -71,8 +54,9 @@ class GeminiService {
     }
   }
 
-  /// 階段一：視覺 OCR (僅萃取文字)
-  static Future<String> extractTextFromImage({
+  /// 階段一：視覺 OCR (JSON Schema + 空間座標本機過濾)
+  /// 回傳：包含過濾後的純文字 (text) 以及是否為書本的狀態 (isBook)
+  static Future<Map<String, dynamic>> extractTextFromImage({
     required String apiKey,
     required String base64Jpeg,
   }) async {
@@ -88,11 +72,6 @@ class GeminiService {
         url,
         cancelToken: _cancelToken,
         data: {
-          "system_instruction": {
-            "parts": [
-              {"text": _strictOcrPrompt}
-            ]
-          },
           "contents": [
             {
               "role": "user",
@@ -104,11 +83,46 @@ class GeminiService {
                   }
                 },
                 {
-                  "text": "請辨識這張圖片中的文字。"
+                  "text": "Analyze this image and extract text with spatial bounds. If it's not a book/text, set layout_status to D_NOT_A_BOOK."
                 }
               ]
             }
-          ]
+          ],
+          "generationConfig": {
+            "responseMimeType": "application/json",
+            "responseSchema": {
+              "type": "OBJECT",
+              "properties": {
+                "layout_status": {
+                  "type": "STRING",
+                  "enum": ["A_SINGLE_PARAGRAPH", "B_ONE_FULL_ONE_BROKEN", "C_TWO_FULL_PAGES", "D_NOT_A_BOOK"],
+                  "description": "分析畫面佈局狀態"
+                },
+                "extracted_lines": {
+                  "type": "ARRAY",
+                  "description": "如果是 D 狀態，此陣列可為空",
+                  "items": {
+                    "type": "OBJECT",
+                    "properties": {
+                      "text": { "type": "STRING" },
+                      "page_side": {
+                        "type": "STRING",
+                        "enum": ["LEFT", "RIGHT", "CENTER"],
+                        "description": "標記此句文字位於左頁或右頁，用於 C 狀態的 TTS 停頓"
+                      },
+                      "box_2d": {
+                        "type": "ARRAY",
+                        "items": { "type": "INTEGER" },
+                        "description": "邊界框 [y_min, x_min, y_max, x_max]，範圍 0-1000"
+                      }
+                    },
+                    "required": ["text", "page_side", "box_2d"]
+                  }
+                }
+              },
+              "required": ["layout_status", "extracted_lines"]
+            }
+          }
         },
       );
 
@@ -118,12 +132,54 @@ class GeminiService {
         if (parts != null) {
           for (var part in parts) {
             if (part['text'] != null) {
-              return part['text'] as String;
+              final jsonResp = jsonDecode(part['text'] as String);
+              
+              String layoutStatus = jsonResp['layout_status'] ?? 'D_NOT_A_BOOK';
+              if (layoutStatus == 'D_NOT_A_BOOK') {
+                return {'isBook': false, 'text': ''};
+              }
+              
+              List lines = jsonResp['extracted_lines'] ?? [];
+              List<String> leftPageText = [];
+              List<String> rightPageText = [];
+              int marginThreshold = 30; // 邊緣 3% 物理封殺
+
+              for (var line in lines) {
+                List<dynamic> box = line['box_2d'];
+                // 只要 x_min < 30 或 x_max > 970 或 y_min < 30 或 y_max > 970 就捨棄！
+                if (box[1] < marginThreshold || box[3] > (1000 - marginThreshold) || 
+                    box[0] < marginThreshold || box[2] > (1000 - marginThreshold)) {
+                  continue;
+                }
+                if (line['page_side'] == 'LEFT') {
+                  leftPageText.add(line['text']);
+                } else {
+                  rightPageText.add(line['text']);
+                }
+              }
+
+              List<String> finalTtsSentences = [];
+              if (layoutStatus == 'C_TWO_FULL_PAGES') {
+                // 中文直書由右至左閱讀，所以先加右頁，再加左頁，並在中間插入停頓
+                finalTtsSentences.add(rightPageText.join(" "));
+                finalTtsSentences.add("...\n\n"); 
+                finalTtsSentences.add(leftPageText.join(" "));
+              } else {
+                // 若只有單頁，直接合併
+                finalTtsSentences.add(rightPageText.join(" "));
+                finalTtsSentences.add(leftPageText.join(" "));
+              }
+
+              String finalText = finalTtsSentences.join(" ").trim();
+              if (finalText.isEmpty) {
+                 return {'isBook': false, 'text': ''};
+              }
+              return {'isBook': true, 'text': finalText};
             }
           }
         }
       }
-      return '沒有找到文字喔';
+      return {'isBook': false, 'text': ''};
     } on DioException catch (e) {
       String errMsg = '網路請求錯誤: ${e.message}';
       if (e.response != null) {
@@ -135,7 +191,7 @@ class GeminiService {
     }
   }
 
-  /// 階段二：TTS 語音生成 (帶入使用者自訂的 Prompt 控制語音)
+  /// 階段二：TTS 語音生成 (完全捨棄 system_instruction 以免模型幻覺)
   static Future<void> generateAudioFromText({
     required String apiKey,
     required String text,
@@ -149,6 +205,8 @@ class GeminiService {
     
     final userPrompt = StorageService.getPrompt();
     final ttsCommand = '[請將以下文字轉換為語音，不要加入任何前後廢話]';
+    // 根據官方警告：將所有 prompt 塞進 contents 內，絕不使用 system_instruction
+    final combinedText = '$userPrompt\n$ttsCommand\n\n$text';
 
     _cancelToken = CancelToken();
     final dio = Dio();
@@ -158,17 +216,12 @@ class GeminiService {
         url,
         cancelToken: _cancelToken,
         data: {
-          "system_instruction": {
-            "parts": [
-              {"text": userPrompt}
-            ]
-          },
           "contents": [
             {
               "role": "user",
               "parts": [
                 {
-                  "text": "$ttsCommand\n\n$text"
+                  "text": combinedText
                 }
               ]
             }
@@ -178,7 +231,7 @@ class GeminiService {
             "speechConfig": {
               "voiceConfig": {
                 "prebuiltVoiceConfig": {
-                  "voiceName": "Puck"
+                  "voiceName": "Aoede" // 使用官方範例音色，避免特定自訂音色失敗
                 }
               }
             }
@@ -197,7 +250,7 @@ class GeminiService {
                 final base64Audio = part['inlineData']['data'] as String;
                 final audioBytes = base64Decode(base64Audio);
                 onAudioReceived(audioBytes, mime);
-                return; // 成功收到音訊就返回
+                return;
               }
             } else if (part['text'] != null) {
               // 攔截到未預期的文字回傳

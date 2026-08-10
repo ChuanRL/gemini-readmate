@@ -213,8 +213,8 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
       _addDebugLog('【階段一】開始影像辨識...');
       final stopwatch = Stopwatch()..start();
       
-      // 1. 萃取文字 (OCR)
-      final extractedText = await GeminiService.extractTextFromImage(
+      // 1. 萃取文字 (OCR 結構化 JSON 與本機裁切)
+      final extractedData = await GeminiService.extractTextFromImage(
         apiKey: apiKey,
         base64Jpeg: base64Jpeg,
       );
@@ -222,14 +222,19 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
       stopwatch.stop();
       _addDebugLog('影像辨識完成 (耗時: ${stopwatch.elapsedMilliseconds}ms)');
       
+      final bool isBook = extractedData['isBook'];
+      final String extractedText = extractedData['text'];
+
       if (!mounted) return;
       setState(() {
-        _displayText = extractedText;
+        _displayText = extractedText.isNotEmpty ? extractedText : '未辨識到有效文字';
       });
 
-      // 如果沒有找到文字，或者使用者設定的 Prompt 明確指示「不要朗讀」，可以在此被觸發
-      if (extractedText == '沒有找到文字喔') {
-        _addDebugLog('無文字，終止流程');
+      if (!isBook || extractedText.isEmpty) {
+        _addDebugLog('判斷為非書本或無文字，終止流程');
+        if (!isBook) {
+          _showErrorDialog('這似乎不是一本書，請對準書本重新拍攝！');
+        }
         setState(() => _isConnecting = false);
         return;
       }

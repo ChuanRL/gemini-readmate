@@ -12,13 +12,13 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       
       - name: Set up Java
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@v4
         with:
-          distribution: 'temurin'
-          java-version: '17'
+          distribution: 'zulu'
+          java-version: '21'
           
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
@@ -31,24 +31,38 @@ jobs:
           
       - name: Patch Android SDK versions
         run: |
-          # 2026.08 最新 camera/shared_preferences 要求 compileSdk 36
           sed -i 's/compileSdk = flutter.compileSdkVersion/compileSdk = 36/' android/app/build.gradle.kts
           sed -i 's/minSdk = flutter.minSdkVersion/minSdk = 28/' android/app/build.gradle.kts
           sed -i 's/targetSdk = flutter.targetSdkVersion/targetSdk = 36/' android/app/build.gradle.kts
-          echo "=== Patched build.gradle.kts ==="
-          cat android/app/build.gradle.kts
           
       - name: Add Camera Permission
         run: |
-          # 在 AndroidManifest.xml 中加入相機與網路權限
           sed -i 's|<application|<uses-permission android:name="android.permission.CAMERA"/><uses-permission android:name="android.permission.INTERNET"/><uses-permission android:name="android.permission.RECORD_AUDIO"/><application|' android/app/src/main/AndroidManifest.xml
-          echo "=== Patched AndroidManifest.xml ==="
-          cat android/app/src/main/AndroidManifest.xml
           
-      - name: Setup Static Debug Keystore
+      - name: Patch Keystore in build.gradle.kts
         run: |
-          mkdir -p ~/.android
-          cp debug.keystore ~/.android/debug.keystore
+          cat << 'EOF' > patch.py
+          with open("android/app/build.gradle.kts", "r") as f:
+              content = f.read()
+          
+          # Insert signingConfigs before buildTypes
+          block = """
+              signingConfigs {
+                  create("debug") {
+                      storeFile = file("../../debug.keystore")
+                      storePassword = "android"
+                      keyAlias = "androiddebugkey"
+                      keyPassword = "android"
+                  }
+              }
+          """
+          content = content.replace("buildTypes {", block + "\n    buildTypes {")
+          content = content.replace("getByName(\"debug\") {", "getByName(\"debug\") {\n            signingConfig = signingConfigs.getByName(\"debug\")")
+          
+          with open("android/app/build.gradle.kts", "w") as f:
+              f.write(content)
+          EOF
+          python3 patch.py
           
       - name: Install Dependencies
         run: flutter pub get
@@ -57,10 +71,10 @@ jobs:
         run: flutter build apk --debug
         
       - name: Rename APK
-        run: mv build/app/outputs/flutter-apk/app-debug.apk build/app/outputs/flutter-apk/GeminiReadMate-v0.3.7.apk
+        run: mv build/app/outputs/flutter-apk/app-debug.apk build/app/outputs/flutter-apk/GeminiReadMate-v0.3.8.apk
         
       - name: Upload APK
         uses: actions/upload-artifact@v7
         with:
           name: GeminiReadMate-APK
-          path: build/app/outputs/flutter-apk/GeminiReadMate-v0.3.7.apk
+          path: build/app/outputs/flutter-apk/GeminiReadMate-v0.3.8.apk
