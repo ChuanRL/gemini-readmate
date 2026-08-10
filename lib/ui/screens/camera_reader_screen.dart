@@ -289,26 +289,46 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
 
   /// 啟動管線化邊下邊播 (Pipelined Chunking)
   void _startPipelinedPlayback(String apiKey, String fullText) {
-    // 1. 切割句子：以常見標點符號分割，並保留標點 (簡單實作)
-    final RegExp regex = RegExp(r'([^。！？\n]+[。！？\n]*)');
+    // 1. 嚴格切句：只在「。」或「.」後面切割，保留標點符號，以維持閱讀障礙學生的完整語意體驗
+    final RegExp regex = RegExp(r'([^。.]+[。.]*)');
     final matches = regex.allMatches(fullText);
     
-    _chunks = matches
+    final List<String> allSentences = matches
         .map((m) => m.group(0)?.trim() ?? '')
         .where((s) => s.isNotEmpty)
-        .map((s) => _AudioChunk(s))
         .toList();
 
-    if (_chunks.isEmpty) return;
+    if (allSentences.isEmpty) return;
+
+    // 2. 指數型切塊 (Exponential Chunking): 2, 5, 12, 30, 70...
+    _chunks.clear();
+    List<int> chunkSizes = [2, 5, 12, 30, 70];
+    int currentSentenceIdx = 0;
+    int sizeIdx = 0;
+
+    while (currentSentenceIdx < allSentences.length) {
+      int takeCount = sizeIdx < chunkSizes.length ? chunkSizes[sizeIdx] : chunkSizes.last;
+      
+      int endIdx = currentSentenceIdx + takeCount;
+      if (endIdx > allSentences.length) endIdx = allSentences.length;
+
+      final chunkSentences = allSentences.sublist(currentSentenceIdx, endIdx);
+      final combinedText = chunkSentences.join('');
+      
+      _chunks.add(_AudioChunk(combinedText));
+      
+      currentSentenceIdx = endIdx;
+      sizeIdx++;
+    }
 
     _currentPlayingIndex = -1;
     _isPrefetching = false;
     
-    // 開始預載第一句
+    // 開始預載第一大塊 (Chunk 0)
     _prefetchNextChunks(apiKey);
   }
 
-  /// 背景預載接下來的句子
+  /// 背景預載接下來的句子 (一次只載一個 Chunk)
   Future<void> _prefetchNextChunks(String apiKey) async {
     if (_isPrefetching) return;
     _isPrefetching = true;
@@ -319,7 +339,7 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
         final chunk = _chunks[i];
         if (!chunk.isReady && !chunk.isFetching && !chunk.isError) {
           chunk.isFetching = true;
-          _addDebugLog('開始下載第 ${i + 1} 句: ${chunk.text}');
+          _addDebugLog('開始下載 Chunk ${i + 1} (長度: ${chunk.text.length}字)');
           
           final stopwatch = Stopwatch()..start();
           try {
@@ -344,7 +364,7 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
                 chunk.audioFilePath = file.path;
                 chunk.isReady = true;
                 chunk.isFetching = false;
-                _addDebugLog('✅ 第 ${i + 1} 句下載完成 (${stopwatch.elapsedMilliseconds}ms)');
+                _addDebugLog('✅ Chunk ${i + 1} 下載完成 (${stopwatch.elapsedMilliseconds}ms)');
 
                 // 如果目前沒有在播放，立刻播放這一句！
                 if (_currentPlayingIndex < i && _audioPlayer.state != PlayerState.playing) {
@@ -355,18 +375,16 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
           } catch (e) {
             chunk.isError = true;
             chunk.isFetching = false;
-            _addDebugLog('❌ 第 ${i + 1} 句下載失敗: $e');
+            _addDebugLog('❌ Chunk ${i + 1} 下載失敗: $e');
           }
           
-          // 每次只平行下載一句，下載完再繼續 loop 看有沒有下一句要載
+          // ⚠️ 關鍵：一次只載「一個」 Chunk 就 break，把 Rate Limit 扣打留著！
+          // 下一個 Chunk 會由 _playNextChunk 觸發
+          break;
         }
       }
     } finally {
       _isPrefetching = false;
-      // 如果還有沒下載完的，再次觸發預載
-      if (_chunks.any((c) => !c.isReady && !c.isError)) {
-        _prefetchNextChunks(apiKey);
-      }
     }
   }
 
@@ -386,12 +404,20 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
       setState(() {}); // 更新 UI 高亮
       
       await _audioPlayer.play(DeviceFileSource(nextChunk.audioFilePath!));
+      
+      // ⚠️ 播放觸發預載 (Play-Triggered Prefetch)
+      // 在開始播放這一塊的時候，才去抓下一塊，創造 Natural Gap！
+      StorageService.getApiKey().then((apiKey) {
+        if (apiKey != null) {
+          _prefetchNextChunks(apiKey);
+        }
+      });
     } else if (nextChunk.isError) {
-      _addDebugLog('⚠️ 跳過錯誤的第 ${nextChunkIndex + 1} 句');
+      _addDebugLog('⚠️ 跳過錯誤的 Chunk ${nextChunkIndex + 1}');
       _currentPlayingIndex = nextChunkIndex;
       _playNextChunk(); // 遞迴跳過錯誤句
     } else {
-      _addDebugLog('⏳ 等待第 ${nextChunkIndex + 1} 句下載中...');
+      _addDebugLog('⏳ 等待 Chunk ${nextChunkIndex + 1} 下載中...');
       // 等待 _prefetchNextChunks 下載完成後會自動呼叫這裡
     }
   }
