@@ -215,15 +215,15 @@ class GeminiService {
       };
 
     } on DioException catch (e) {
+      if (CancelToken.isCancel(e)) {
+        throw Exception('請求已取消');
+      }
       String errMsg = '網路請求錯誤: ${e.message}';
       if (e.response != null) {
         errMsg += '\n伺服器回應內容: ${e.response!.data}';
       }
       throw Exception(errMsg);
     } catch (e) {
-      if (CancelToken.isCancel(e)) {
-        throw Exception('請求已取消');
-      }
       throw Exception('與 Gemini 通訊失敗: $e');
     }
   }
