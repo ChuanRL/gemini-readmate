@@ -101,15 +101,11 @@ class GeminiService {
     _cancelToken = CancelToken();
     final dio = Dio();
     
-    // 依據 2026 最優化 System Instruction
-    // 我們將 userPrompt (例如「請用台灣口音朗讀...遇到六歲以下不宜請跳過」) 也融入這裡
-    // 讓模型在 OCR 階段就將不宜內容過濾掉，只輸出乾淨的 text
-    final userPrompt = StorageService.getPrompt();
+    // 依據 2026 最優化 System Instruction (僅保留視覺解析職責)
     final systemInstruction = "你是一位專為閱讀障礙與幼童設計的視覺 OCR 專家。\n"
         "請分析影像中的文字流向 (reading_orientation)。\n"
         "請將畫面中的文字依據『實體頁面』或『獨立文章版塊』劃分為不同的 region_id。\n"
-        "對於每一個文字區塊，精準判定 is_truncated：只要該行文字有任何一個字被相機邊框切到、因摺角消失、或句意未完就被邊界截斷，該區塊的 is_truncated 必須標註為 true。\n"
-        "使用者客製化要求（請在輸出 text 前套用此過濾規則）：$userPrompt";
+        "對於每一個文字區塊，精準判定 is_truncated：只要該行文字有任何一個字被相機邊框切到、因摺角消失、或句意未完就被邊界截斷，該區塊的 is_truncated 必須標註為 true。";
 
     try {
       final response = await dio.post(
@@ -275,8 +271,12 @@ class GeminiService {
     final url = Uri.parse('$baseUrl/models/$modelName:generateContent?key=$apiKey');
     
     // 依據 2026 建議，TTS 請求絕不可夾帶 image，且必須精準放置 responseModalities
-    // 另外我們已經在 Stage 1 (OCR) 處理完使用者的客製化要求，這裡只需要純粹朗讀文字
+    // 將 userPrompt 移入 system_instruction，讓專用語音模型直接理解過濾與口音要求
+    final userPrompt = StorageService.getPrompt();
     final requestPayload = {
+      "system_instruction": {
+        "parts": [{"text": "使用者客製化要求: $userPrompt"}]
+      },
       "contents": [
         {
           "role": "user",
