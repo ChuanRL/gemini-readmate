@@ -1,8 +1,10 @@
+import 'dart:io';
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:camera/camera.dart';
 import 'package:audioplayers/audioplayers.dart';
+import 'package:path_provider/path_provider.dart';
 import '../../services/gemini_service.dart';
 import '../../services/storage_service.dart';
 import 'settings_screen.dart';
@@ -203,9 +205,17 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
         apiKey: apiKey,
         base64Jpeg: base64Jpeg,
         onAudioReceived: (Uint8List audioBytes) async {
-          // Gemini 預設回傳 24kHz 16-bit 單聲道 PCM
-          final wavData = _addWavHeader(audioBytes, 24000, 1);
-          await _audioPlayer.play(BytesSource(wavData));
+          try {
+            // Gemini 預設回傳 24kHz 16-bit 單聲道 PCM
+            final wavData = _addWavHeader(audioBytes, 24000, 1);
+            // 寫入暫存檔播放 (解決 Android 對記憶體串流支援度不佳的問題)
+            final tempDir = await getTemporaryDirectory();
+            final file = File('${tempDir.path}/gemini_audio.wav');
+            await file.writeAsBytes(wavData);
+            await _audioPlayer.play(DeviceFileSource(file.path));
+          } catch (e) {
+            _showErrorDialog('播放音訊失敗: $e');
+          }
         },
         onTextReceived: (String text) {
           if (mounted) {

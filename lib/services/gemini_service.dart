@@ -13,12 +13,12 @@ class GeminiService {
   static String? _cachedModel;
   static CancelToken? _cancelToken;
 
-  /// 精簡化 Prompt：處理殘缺頁面與雙頁面，避免 AI 幻覺
+  /// 結構化 Prompt：強制過濾相鄰邊緣殘頁
   static const String _strictOcrPrompt =
       'You are a reading assistant for children.\n'
       'Rules:\n'
-      '1. Extract and read ONLY the complete text from the image.\n'
-      '2. If there is a full page and fragments of another, IGNORE the fragments.\n'
+      '1. Identify the PRIMARY full page in the image. Extract and read ONLY the complete text from this PRIMARY page.\n'
+      '2. If there are edge fragments of an adjacent page, strictly IGNORE them.\n'
       '3. If it\'s a partial page, read ONLY complete paragraphs.\n'
       '4. If it\'s a 2-page spread, read both pages in order.\n'
       '5. No hallucination, guessing, preamble, or postscript. Just the text.\n'

@@ -23,20 +23,24 @@
 *   **加密與持久化儲存**：API Key 寫入前必須經過加密 (如使用 `flutter_secure_storage`)，儲存於本機。啟動時自動帶入已儲存的金鑰。
 
 ### 2.2 相機自動偵測與拍攝
-*   **穩定度偵測**：開啟相機預覽後，在背景比對影像特徵。當畫面停頓且穩定持續約 1.5 - 2 秒，即自動觸發畫面擷取並暫停相機預覽。
-*   **效能優化**：相機影格處理（ImageStream）必須透過 Isolate 在背景執行。
+*   **基準幀 (Reference Frame) 穩定度偵測**：開啟相機預覽後，背景抽樣亮度。第一幀作為「基準幀 (F0)」，後續畫面與 F0 比對。若差異大於門檻，代表畫面移動，將當前畫面設為新 F0 並重置計時器；若差異極小且維持 2 秒以上，即自動觸發擷取。
+*   **錯誤防護機制**：一旦發生 API 錯誤彈出視窗，必須立刻停止自動偵測，直到使用者手動點擊「確定」關閉視窗後才恢復，防止無限錯誤與拍攝迴圈。
+*   **效能優化**：相機影格處理（ImageStream）僅抽樣少量特徵點，降低 CPU 負載。
 
-### 2.3 Gemini API 模型選擇與嚴格 Prompt 架構
+### 2.3 Gemini API 模型選擇與結構化 Prompt 架構
 *   **最佳模型策略：鎖定 `Gemini Flash` 系列**
-    *   *動態調用機制*：每次 App 啟動時讀取可用模型，過濾出 `Flash` 系列中最新的端點進行調用。
-*   **雙層 Prompt 注入架構**：為了徹底消除 AI 幻覺，所有請求將由「隱藏的固定 Prompt」加上「使用者的個性化 Prompt」組合而成。
-    1.  **隱藏的固定 Prompt (嚴格 OCR 規範)**：
-        > "You are a strict OCR reader. Your sole task is to transcribe the text from the provided image and read it out loud exactly as it is.
-        > Constraints:
-        > 1. Extract and read ONLY the text present in the image. Do not summarize, interpret, or add commentary.
-        > 2. No Hallucination: Do not attempt to guess, complete, or fix words.
-        > 3. No Preamble or Postscript: Start directly with the extracted text. Do NOT include phrases like 'Here is the text', 'Sure!', or any conversational filler.
-        > 4. If there is no text at all, output exactly the phrase: [NO_TEXT_FOUND]."
+    *   *動態調用機制*：每次 App 啟動時呼叫 `/models` 端點讀取可用模型，**強制排除 `omni` (無免費額度)、`live`、`tts`**，並過濾出純 `Flash` 系列中版本號最高最新的端點。如果找不到，直接拋出錯誤，**絕不寫死保底模型**。
+    *   *音訊架構*：不使用 `gemini_live`，改用 REST API 的 `generateContent` 並設定 `responseModalities: ["AUDIO"]`。App 接收回傳的原始 PCM 音訊後，在手機端動態掛上 WAV 標頭並寫入暫存檔，透過 `audioplayers` 播放。
+*   **精簡與結構化 Prompt 注入**：為了徹底消除 AI 幻覺與處理殘缺頁面，背景 Prompt 必須極度精簡，重點放在「排除相鄰殘頁」與「完整段落」。
+    1.  **隱藏的固定 Prompt**：
+        > You are a reading assistant for children.
+        > Rules:
+        > 1. Extract and read ONLY the complete text from the PRIMARY full page in the image.
+        > 2. If there are edge fragments of an adjacent page, strictly IGNORE them.
+        > 3. If it's a partial page, read ONLY complete paragraphs.
+        > 4. If it's a 2-page spread, read both pages in order.
+        > 5. No hallucination, guessing, preamble, or postscript. Just the text.
+        > 6. If no text is found, say: "沒有找到文字喔"
     2.  **使用者個性化 Prompt**：附加於上述固定 Prompt 之後，要求 Gemini 遵循使用者的語速、口音等額外指示。
 
 ### 2.4 閱讀 UI 狀態機與隱藏設定入口
