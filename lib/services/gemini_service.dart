@@ -19,7 +19,7 @@ class GeminiService {
     return custom.isNotEmpty ? custom : _defaultBaseUrl;
   }
 
-  /// 動態查詢最新可用的 Flash 模型 (排除 live, tts, omni 限制，找出純 flash 最高版本)
+  /// 動態查詢最新可用的 Flash 模型 (排除 live, tts, omni 限制，找出純 flash 最高版本供 OCR 使用)
   static Future<String> _discoverFlashModel(String apiKey) async {
     if (_cachedModel != null) return _cachedModel!;
 
@@ -43,7 +43,7 @@ class GeminiService {
       if (flashModels.isNotEmpty) {
         flashModels.sort((a, b) => a.compareTo(b));
         _cachedModel = flashModels.last.replaceFirst('models/', '');
-        print('[GeminiService] 選擇的 Flash 模型: $_cachedModel');
+        print('[GeminiService] 選擇的 OCR Flash 模型: $_cachedModel');
         return _cachedModel!;
       } else {
         throw Exception('在您的 API Key 權限中找不到可用的 Flash 模型。');
@@ -52,6 +52,40 @@ class GeminiService {
       throw Exception('無法取得模型列表: ${e.message}\n${e.response?.data ?? ""}');
     } catch (e) {
       throw Exception('讀取模型時發生未知的錯誤: $e');
+    }
+  }
+
+  static String? _cachedTtsModel;
+  
+  /// 動態查詢最新的 TTS 模型
+  static Future<String> _discoverTTSModel(String apiKey) async {
+    if (_cachedTtsModel != null) return _cachedTtsModel!;
+
+    try {
+      final dio = Dio();
+      final baseUrl = _getBaseUrl();
+      final resp = await dio.get('$baseUrl/models', queryParameters: {'key': apiKey});
+      final models = (resp.data['models'] as List<dynamic>?) ?? [];
+
+      final ttsModels = models
+          .map((m) => m['name'] as String)
+          .where((name) {
+            final lower = name.toLowerCase();
+            return lower.contains('tts') && lower.contains('flash');
+          })
+          .toList();
+
+      if (ttsModels.isNotEmpty) {
+        ttsModels.sort((a, b) => a.compareTo(b));
+        _cachedTtsModel = ttsModels.last.replaceFirst('models/', '');
+        print('[GeminiService] 選擇的 TTS 模型: $_cachedTtsModel');
+        return _cachedTtsModel!;
+      } else {
+        // Fallback if no specific tts model is found (e.g. some early access accounts)
+        return await _discoverFlashModel(apiKey);
+      }
+    } catch (e) {
+      return await _discoverFlashModel(apiKey);
     }
   }
 
@@ -236,7 +270,7 @@ class GeminiService {
   }) async {
     if (text.isEmpty || text == '沒有找到文字喔') return;
 
-    final modelName = await _discoverFlashModel(apiKey);
+    final modelName = await _discoverTTSModel(apiKey);
     final baseUrl = _getBaseUrl();
     final url = Uri.parse('$baseUrl/models/$modelName:generateContent?key=$apiKey');
     
