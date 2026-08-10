@@ -134,60 +134,35 @@ class GeminiService {
             "temperature": 0.1,
             "responseMimeType": "application/json",
             "responseSchema": {
-              "type": "OBJECT",
-              "properties": {
-                "reading_orientation": {
-                  "type": "STRING",
-                  "enum": ["VERTICAL_RTL", "HORIZONTAL_LTR", "HORIZONTAL_RTL"],
-                  "description": "文字閱讀流向：直排右至左(如傳統中文)、橫排左至右(如英文/現代中文)、橫排右至左(如阿拉伯文)"
-                },
-                "layout_category": {
-                  "type": "STRING",
-                  "enum": ["SINGLE_PARAGRAPHS", "ONE_FULL_PAGE_WITH_TRUNCATED_ADJACENT", "TWO_FULL_PAGES", "INVALID_OR_NO_TEXT"],
-                  "description": "版面類型判定"
-                },
-                "text_regions": {
-                  "type": "ARRAY",
-                  "description": "依據實體頁面或獨立版塊進行分組",
-                  "items": {
-                    "type": "OBJECT",
-                    "properties": {
-                      "region_id": {
-                        "type": "STRING",
-                        "description": "區域識別符，例如 'REGION_A', 'REGION_B'"
-                      },
-                      "blocks": {
-                        "type": "ARRAY",
-                        "items": {
-                          "type": "OBJECT",
-                          "properties": {
-                            "text": { "type": "STRING" },
-                            "reading_order": { 
-                              "type": "INTEGER", 
-                              "description": "符合 reading_orientation 的全局朗讀順序 (1, 2, 3...)" 
-                            },
-                            "box_2d": { 
-                              "type": "ARRAY", 
-                              "items": { "type": "INTEGER" },
-                              "description": "邊界框 [y_min, x_min, y_max, x_max]，範圍 0-1000"
-                            },
-                            "is_truncated": {
-                              "type": "BOOLEAN",
-                              "description": "此行/此句是否被圖片邊框、書脊陰影或裁切線截斷（字體不完整或句意中斷）"
-                            }
-                          },
-                          "required": ["text", "reading_order", "box_2d", "is_truncated"]
-                        }
-                      }
-                    },
-                    "required": ["region_id", "blocks"]
+              "type": "ARRAY",
+              "description": "回傳陣列中，每一個 Object 代表畫面上的一個『獨立文字區塊』(可能是完整的一頁、一個專欄、或一個獨立段落)。",
+              "items": {
+                "type": "OBJECT",
+                "properties": {
+                  "block_type": {
+                    "type": "STRING",
+                    "enum": ["FULL_PAGE", "PARAGRAPH", "COLUMN"],
+                    "description": "區塊類型"
+                  },
+                  "is_cut_off": {
+                    "type": "BOOLEAN",
+                    "description": "該文字區塊的句子是否不完整？(例如被畫面邊緣切斷、或因為跨頁而導致句子中斷)"
+                  },
+                  "metadata_text": {
+                    "type": "STRING",
+                    "description": "頁碼、書名、章節標題等不屬於故事正文的附屬文字。嚴禁混入 story_lines！"
+                  },
+                  "story_lines": {
+                    "type": "ARRAY",
+                    "items": { "type": "STRING" },
+                    "description": "純淨的故事正文。依照語系正確閱讀順序排列。"
                   }
-                }
-              },
-              "required": ["reading_orientation", "layout_category", "text_regions"]
+                },
+                "required": ["block_type", "is_cut_off", "story_lines"]
+              }
             }
           }
-        },
+        }),
       );
 
       final candidates = response.data['candidates'] as List<dynamic>?;
@@ -238,6 +213,7 @@ class GeminiService {
         'isBook': true,
         'text': finalResult,
       };
+
     } on DioException catch (e) {
       String errMsg = '網路請求錯誤: ${e.message}';
       if (e.response != null) {
@@ -245,7 +221,10 @@ class GeminiService {
       }
       throw Exception(errMsg);
     } catch (e) {
-      throw Exception('未知錯誤: $e');
+      if (CancelToken.isCancel(e)) {
+        throw Exception('請求已取消');
+      }
+      throw Exception('與 Gemini 通訊失敗: $e');
     }
   }
 
