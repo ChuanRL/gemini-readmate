@@ -23,12 +23,13 @@ enum ReaderState { scanning, reading, paused }
 class _AudioChunk {
   final String text;
   final bool isTitle;
+  final bool isEndOfBlock;
   String? audioFilePath;
   bool isFetching = false;
   bool isReady = false;
   bool isError = false;
   
-  _AudioChunk(this.text, {this.isTitle = false});
+  _AudioChunk(this.text, {this.isTitle = false, this.isEndOfBlock = false});
 }
 
 class _CameraReaderScreenState extends State<CameraReaderScreen> {
@@ -69,8 +70,8 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
       if (_state == ReaderState.reading) {
         if (_currentPlayingIndex >= 0 && _currentPlayingIndex < _chunks.length) {
           final currentChunk = _chunks[_currentPlayingIndex];
-          if (currentChunk.isTitle) {
-            _addDebugLog('💤 標題播畢，暫停 0.8 秒換氣...');
+          if (currentChunk.isTitle || currentChunk.isEndOfBlock) {
+            _addDebugLog('💤 標題或跨頁/區塊播畢，暫停 0.8 秒換氣...');
             await Future.delayed(const Duration(milliseconds: 800));
           }
         }
@@ -304,13 +305,14 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
     List<int> chunkSizes = [2, 5, 12, 30, 70];
     int sizeIdx = 0;
 
-    for (var block in blocks) {
+    for (int i = 0; i < blocks.length; i++) {
+      var block = blocks[i];
       final text = block['text'] as String;
       final isTitle = block['isTitle'] as bool? ?? false;
 
       if (isTitle) {
         // 如果是標題，強制獨立切成一塊
-        _chunks.add(_AudioChunk(text, isTitle: true));
+        _chunks.add(_AudioChunk(text, isTitle: true, isEndOfBlock: true));
       } else {
         // 1. 嚴格切句：只在「。」或「.」後面切割，保留標點符號
         final RegExp regex = RegExp(r'([^。.]+[。.]*)');
@@ -333,7 +335,8 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
           final combinedText = chunkSentences.join('');
           
           if (combinedText.trim().isNotEmpty) {
-            _chunks.add(_AudioChunk(combinedText));
+            bool isLastChunkOfThisBlock = (endIdx == allSentences.length);
+            _chunks.add(_AudioChunk(combinedText, isEndOfBlock: isLastChunkOfThisBlock));
           }
           
           currentSentenceIdx = endIdx;

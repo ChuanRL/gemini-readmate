@@ -30,14 +30,20 @@ class GeminiService {
       final models = (resp.data['models'] as List<dynamic>?) ?? [];
 
       final flashModels = models
-          .map((m) => m['name'] as String)
-          .where((name) {
-            final lower = name.toLowerCase();
-            return lower.contains('flash') && 
-                   !lower.contains('live') && 
-                   !lower.contains('tts') && 
-                   !lower.contains('omni');
+          .where((m) {
+            final name = (m['name'] as String).toLowerCase();
+            final methods = m['supportedGenerationMethods'] as List<dynamic>? ?? [];
+            
+            // 條件 C：必須支援 generateContent
+            if (!methods.contains('generateContent')) return false;
+            
+            // 條件 B：防禦降級，絕對不可包含 lite 或 8b
+            if (name.contains('lite') || name.contains('8b')) return false;
+            
+            // 條件 A：必須包含 flash 或 pro
+            return name.contains('flash') || name.contains('pro');
           })
+          .map((m) => m['name'] as String)
           .toList();
 
       if (flashModels.isNotEmpty) {
@@ -68,11 +74,16 @@ class GeminiService {
       final models = (resp.data['models'] as List<dynamic>?) ?? [];
 
       final ttsModels = models
-          .map((m) => m['name'] as String)
-          .where((name) {
-            final lower = name.toLowerCase();
-            return lower.contains('tts') && lower.contains('flash');
+          .where((m) {
+            final name = (m['name'] as String).toLowerCase();
+            
+            // 條件 B：防禦降級，絕對不可包含 lite 或 8b
+            if (name.contains('lite') || name.contains('8b')) return false;
+            
+            // 條件 A：必須包含 flash (不需要耗費 pro 算力)
+            return name.contains('flash');
           })
+          .map((m) => m['name'] as String)
           .toList();
 
       if (ttsModels.isNotEmpty) {
