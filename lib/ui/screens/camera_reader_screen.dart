@@ -20,6 +20,16 @@ class CameraReaderScreen extends StatefulWidget {
 
 enum ReaderState { scanning, reading, paused }
 
+class _AudioChunk {
+  final String text;
+  String? audioFilePath;
+  bool isFetching = false;
+  bool isReady = false;
+  bool isError = false;
+  
+  _AudioChunk(this.text);
+}
+
 class _CameraReaderScreenState extends State<CameraReaderScreen> {
   CameraController? _controller;
   final AudioPlayer _audioPlayer = AudioPlayer();
@@ -27,6 +37,11 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
   String _displayText = '';
   String _debugLogs = ''; // 用於顯示除錯訊息
   bool _isConnecting = false;
+
+  // 播放佇列與狀態
+  List<_AudioChunk> _chunks = [];
+  int _currentPlayingIndex = -1;
+  bool _isPrefetching = false;
 
   void _addDebugLog(String log) {
     if (mounted) {
@@ -47,6 +62,13 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
   void initState() {
     super.initState();
     _initCamera();
+    
+    // 監聽播放完成事件，自動播放下一句
+    _audioPlayer.onPlayerComplete.listen((_) {
+      if (_state == ReaderState.reading) {
+        _playNextChunk();
+      }
+    });
   }
 
   /// 初始化相機
@@ -241,55 +263,14 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
         return;
       }
 
-      _addDebugLog('【階段二】開始語音生成...');
-      stopwatch.reset();
-      stopwatch.start();
-
-      // 2. 生成語音 (TTS)
-      await GeminiService.generateAudioFromText(
-        apiKey: apiKey,
-        text: extractedText,
-        onAudioReceived: (Uint8List audioBytes, String mimeType) async {
-          try {
-            stopwatch.stop();
-            _addDebugLog('收到音訊 (耗時: ${stopwatch.elapsedMilliseconds}ms)');
-            _addDebugLog('格式: $mimeType, 大小: ${audioBytes.length} bytes');
-            
-            final tempDir = await getTemporaryDirectory();
-            
-            // 檢查是否為裸 PCM 音訊
-            if (mimeType.contains('pcm') || mimeType.contains('L16') || mimeType.contains('l16')) {
-              _addDebugLog('判斷為 PCM，寫入 WAV 標頭...');
-              final wavData = _addWavHeader(audioBytes, 24000, 1);
-              final file = File('${tempDir.path}/gemini_audio.wav');
-              await file.writeAsBytes(wavData);
-              _addDebugLog('暫存 WAV 檔案完成，準備播放');
-              await _audioPlayer.play(DeviceFileSource(file.path));
-            } else {
-              // 已經是編碼好的音訊 (mp3, wav, ogg 等)
-              _addDebugLog('判斷為編碼音訊，直接儲存...');
-              String ext = '.mp3';
-              if (mimeType.contains('wav')) ext = '.wav';
-              if (mimeType.contains('ogg')) ext = '.ogg';
-              
-              final file = File('${tempDir.path}/gemini_audio$ext');
-              await file.writeAsBytes(audioBytes);
-              _addDebugLog('暫存 $ext 檔案完成，準備播放');
-              await _audioPlayer.play(DeviceFileSource(file.path));
-            }
-          } catch (e) {
-            _addDebugLog('❌ 播放失敗: $e');
-            _showErrorDialog('播放音訊失敗: $e\nMimeType: $mimeType\nSize: ${audioBytes.length}');
-          }
-        },
-      );
-
+      _addDebugLog('【階段二】開始語音生成 (管線化串流)...');
+      _startPipelinedPlayback(apiKey, extractedText);
+      
       if (mounted) {
         setState(() {
           _isConnecting = false;
         });
       }
-      _addDebugLog('API 兩階段流程完成。');
     } catch (e) {
       _addDebugLog('❌ 發生錯誤: $e');
       _showErrorDialog(e.toString());
@@ -300,14 +281,118 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
           } else {
             _state = ReaderState.scanning; // 沒有文字時回到掃描模式
           }
-        });
-      }
-    } finally {
-      if (mounted) {
-        setState(() {
           _isConnecting = false;
         });
       }
+    }
+  }
+
+  /// 啟動管線化邊下邊播 (Pipelined Chunking)
+  void _startPipelinedPlayback(String apiKey, String fullText) {
+    // 1. 切割句子：以常見標點符號分割，並保留標點 (簡單實作)
+    final RegExp regex = RegExp(r'([^。！？\n]+[。！？\n]*)');
+    final matches = regex.allMatches(fullText);
+    
+    _chunks = matches
+        .map((m) => m.group(0)?.trim() ?? '')
+        .where((s) => s.isNotEmpty)
+        .map((s) => _AudioChunk(s))
+        .toList();
+
+    if (_chunks.isEmpty) return;
+
+    _currentPlayingIndex = -1;
+    _isPrefetching = false;
+    
+    // 開始預載第一句
+    _prefetchNextChunks(apiKey);
+  }
+
+  /// 背景預載接下來的句子
+  Future<void> _prefetchNextChunks(String apiKey) async {
+    if (_isPrefetching) return;
+    _isPrefetching = true;
+
+    try {
+      // 尋找下一個尚未下載的 chunk
+      for (int i = 0; i < _chunks.length; i++) {
+        final chunk = _chunks[i];
+        if (!chunk.isReady && !chunk.isFetching && !chunk.isError) {
+          chunk.isFetching = true;
+          _addDebugLog('開始下載第 ${i + 1} 句: ${chunk.text}');
+          
+          final stopwatch = Stopwatch()..start();
+          try {
+            await GeminiService.generateAudioFromText(
+              apiKey: apiKey,
+              text: chunk.text,
+              onAudioReceived: (Uint8List audioBytes, String mimeType) async {
+                final tempDir = await getTemporaryDirectory();
+                File file;
+                if (mimeType.contains('pcm') || mimeType.contains('L16') || mimeType.contains('l16')) {
+                  final wavData = _addWavHeader(audioBytes, 24000, 1);
+                  file = File('${tempDir.path}/chunk_$i.wav');
+                  await file.writeAsBytes(wavData);
+                } else {
+                  String ext = '.mp3';
+                  if (mimeType.contains('wav')) ext = '.wav';
+                  if (mimeType.contains('ogg')) ext = '.ogg';
+                  file = File('${tempDir.path}/chunk_$i$ext');
+                  await file.writeAsBytes(audioBytes);
+                }
+                
+                chunk.audioFilePath = file.path;
+                chunk.isReady = true;
+                chunk.isFetching = false;
+                _addDebugLog('✅ 第 ${i + 1} 句下載完成 (${stopwatch.elapsedMilliseconds}ms)');
+
+                // 如果目前沒有在播放，立刻播放這一句！
+                if (_currentPlayingIndex < i && _audioPlayer.state != PlayerState.playing) {
+                   _playNextChunk();
+                }
+              },
+            );
+          } catch (e) {
+            chunk.isError = true;
+            chunk.isFetching = false;
+            _addDebugLog('❌ 第 ${i + 1} 句下載失敗: $e');
+          }
+          
+          // 每次只平行下載一句，下載完再繼續 loop 看有沒有下一句要載
+        }
+      }
+    } finally {
+      _isPrefetching = false;
+      // 如果還有沒下載完的，再次觸發預載
+      if (_chunks.any((c) => !c.isReady && !c.isError)) {
+        _prefetchNextChunks(apiKey);
+      }
+    }
+  }
+
+  /// 播放下一句
+  void _playNextChunk() async {
+    if (_currentPlayingIndex + 1 >= _chunks.length) {
+      _addDebugLog('🎉 全部朗讀完畢');
+      setState(() => _state = ReaderState.paused);
+      return;
+    }
+
+    final nextChunkIndex = _currentPlayingIndex + 1;
+    final nextChunk = _chunks[nextChunkIndex];
+
+    if (nextChunk.isReady && nextChunk.audioFilePath != null) {
+      _currentPlayingIndex = nextChunkIndex;
+      setState(() {}); // 更新 UI 高亮
+      
+      await _audioPlayer.play(DeviceFileSource(nextChunk.audioFilePath!));
+    } else if (nextChunk.isError) {
+      _addDebugLog('⚠️ 跳過錯誤的第 ${nextChunkIndex + 1} 句');
+      _currentPlayingIndex = nextChunkIndex;
+      _playNextChunk(); // 遞迴跳過錯誤句
+    } else {
+      _addDebugLog('⏳ 等待第 ${nextChunkIndex + 1} 句下載中...');
+      // 等待 _prefetchNextChunks 下載完成後會自動呼叫這裡
     }
   }
 
@@ -329,6 +414,8 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
     setState(() {
       _state = ReaderState.scanning;
       _displayText = '';
+      _chunks.clear();
+      _currentPlayingIndex = -1;
       _isConnecting = false;
     });
     _startStabilityDetection(); // 重新啟動穩定度偵測
@@ -366,14 +453,35 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          Text(
-                            _displayText,
-                            style: const TextStyle(
-                              fontSize: 22,
-                              color: Colors.brown,
-                              height: 1.8,
+                          if (_chunks.isEmpty)
+                            Text(
+                              _displayText,
+                              style: const TextStyle(
+                                fontSize: 22,
+                                color: Colors.brown,
+                                height: 1.8,
+                              ),
+                            )
+                          else
+                            RichText(
+                              text: TextSpan(
+                                children: _chunks.asMap().entries.map((entry) {
+                                  final idx = entry.key;
+                                  final chunk = entry.value;
+                                  final isPlaying = idx == _currentPlayingIndex;
+                                  return TextSpan(
+                                    text: chunk.text,
+                                    style: TextStyle(
+                                      fontSize: 22,
+                                      height: 1.8,
+                                      color: isPlaying ? Colors.orange.shade800 : Colors.brown,
+                                      fontWeight: isPlaying ? FontWeight.bold : FontWeight.normal,
+                                      backgroundColor: isPlaying ? Colors.orange.shade100 : Colors.transparent,
+                                    ),
+                                  );
+                                }).toList(),
+                              ),
                             ),
-                          ),
                           if (_debugLogs.isNotEmpty) ...[
                             const SizedBox(height: 32),
                             Container(

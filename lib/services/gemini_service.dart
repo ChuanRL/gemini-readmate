@@ -89,33 +89,32 @@ class GeminiService {
     }
   }
 
-  /// 階段一：視覺 OCR (JSON Schema + 區域連坐淘汰機制 Region-Level Purge)
+  /// 階段一：視覺 OCR (Block Isolation 獨立區塊隔離)
   static Future<Map<String, dynamic>> extractTextFromImage({
     required String apiKey,
     required String base64Jpeg,
   }) async {
     final modelName = await _discoverFlashModel(apiKey);
     final baseUrl = _getBaseUrl();
-    final url = '$baseUrl/models/$modelName:generateContent?key=$apiKey';
-
+    final url = Uri.parse('$baseUrl/models/$modelName:generateContent?key=$apiKey');
     _cancelToken = CancelToken();
     final dio = Dio();
     
     // 依據 2026 最優化 System Instruction (僅保留視覺解析職責)
     final systemInstruction = "你是一位專為閱讀障礙與幼童設計的視覺 OCR 專家。\n"
-        "請分析影像中的文字流向 (reading_orientation)。\n"
-        "請將畫面中的文字依據『實體頁面』或『獨立文章版塊』劃分為不同的 region_id。\n"
-        "對於每一個文字區塊，精準判定 is_truncated：只要該行文字有任何一個字被相機邊框切到、因摺角消失、或句意未完就被邊界截斷，該區塊的 is_truncated 必須標註為 true。";
+        "請將畫面切分為不同的『獨立文字區塊』（可能是完整的一頁、一個專欄、或一個獨立段落）。\n"
+        "若畫面包含跨頁，請嚴格拆分為左右不同的區塊。\n"
+        "請將『頁碼、章節標題、書名』等非故事正文的附屬文字，隔離到 metadata_text 欄位，嚴禁混入 story_lines 之中。\n"
+        "針對『該區塊』，精準判定 is_cut_off：只要該區塊的文字被相機畫面邊緣切斷、或句意未完就被截斷，必須設為 true。";
 
     try {
       final response = await dio.post(
-        url,
+        url.toString(),
         cancelToken: _cancelToken,
-        data: {
+        options: Options(headers: {'Content-Type': 'application/json'}),
+        data: jsonEncode({
           "system_instruction": {
-            "parts": [
-              {"text": systemInstruction}
-            ]
+            "parts": [{"text": systemInstruction}]
           },
           "contents": [
             {
@@ -126,11 +125,13 @@ class GeminiService {
                     "mimeType": "image/jpeg",
                     "data": base64Jpeg
                   }
-                }
+                },
+                {"text": "請解析圖片，並依照 schema 回傳結構化資料。"}
               ]
             }
           ],
           "generationConfig": {
+            "temperature": 0.1,
             "responseMimeType": "application/json",
             "responseSchema": {
               "type": "OBJECT",
@@ -190,63 +191,53 @@ class GeminiService {
       );
 
       final candidates = response.data['candidates'] as List<dynamic>?;
-      if (candidates != null && candidates.isNotEmpty) {
-        final parts = candidates[0]['content']['parts'] as List<dynamic>?;
-        if (parts != null) {
-          for (var part in parts) {
-            if (part['text'] != null) {
-              final jsonResp = jsonDecode(part['text'] as String);
-              
-              String layoutCategory = jsonResp['layout_category'] ?? 'INVALID_OR_NO_TEXT';
-              if (layoutCategory == 'INVALID_OR_NO_TEXT') {
-                return {'isBook': false, 'text': ''};
-              }
-              
-              List<dynamic> regions = jsonResp['text_regions'] ?? [];
-              List<Map<String, dynamic>> validBlocks = [];
+      if (candidates == null || candidates.isEmpty) {
+        throw Exception('API 回傳格式錯誤 (candidates 為空)');
+      }
 
-              for (var region in regions) {
-                List<dynamic> blocks = region['blocks'] ?? [];
-                
-                // 核心演算法：區域連坐檢查 (Region Integrity Check)
-                bool isRegionCorrupted = blocks.any((b) {
-                  bool truncated = b['is_truncated'] ?? false;
-                  List<dynamic> box = b['box_2d'] ?? [0,0,0,0];
-                  // 只要有任何字觸及安全區邊緣 3%
-                  bool nearEdge = box[0] < 30 || box[1] < 30 || box[2] > 970 || box[3] > 970;
-                  return truncated || nearEdge;
-                });
+      final content = candidates[0]['content'];
+      if (content == null) {
+        throw Exception('API 回傳格式錯誤 (content 為空)');
+      }
 
-                if (layoutCategory == 'ONE_FULL_PAGE_WITH_TRUNCATED_ADJACENT') {
-                  if (!isRegionCorrupted) {
-                    validBlocks.addAll(List<Map<String, dynamic>>.from(blocks));
-                  }
-                } else {
-                  // 兩頁皆完整 或 純段落模式：單行濾除
-                  for (var b in blocks) {
-                    bool truncated = b['is_truncated'] ?? false;
-                    List<dynamic> box = b['box_2d'] ?? [0,0,0,0];
-                    bool nearEdge = box[0] < 30 || box[1] < 30 || box[2] > 970 || box[3] > 970;
-                    if (!truncated && !nearEdge) {
-                      validBlocks.add(Map<String, dynamic>.from(b));
-                    }
-                  }
-                }
-              }
+      final parts = content['parts'] as List<dynamic>?;
+      if (parts == null || parts.isEmpty) {
+        throw Exception('API 回傳格式錯誤 (parts 為空)');
+      }
 
-              // 根據 reading_order 升冪排序
-              validBlocks.sort((a, b) => (a['reading_order'] as int).compareTo(b['reading_order'] as int));
+      final text = parts[0]['text'] as String?;
+      if (text == null || text.isEmpty) {
+        throw Exception('無法解析圖片中的文字');
+      }
 
-              String finalText = validBlocks.map((b) => b['text']).join(" ").trim();
-              if (finalText.isEmpty) {
-                 return {'isBook': false, 'text': ''};
-              }
-              return {'isBook': true, 'text': finalText};
-            }
-          }
+      // 解析 JSON 陣列
+      final List<dynamic> blocks = jsonDecode(text);
+      
+      if (blocks.isEmpty) {
+        return {'isBook': false, 'text': ''};
+      }
+
+      List<String> validSentences = [];
+      for (var block in blocks) {
+        // Dart 端無腦過濾邏輯：只要 is_cut_off 為 true，整塊丟棄
+        if (block['is_cut_off'] == true) {
+          print('[GeminiService] 區塊被切斷，已捨棄 (類型: ${block['block_type']})');
+          continue;
+        }
+
+        // 只提取純淨的故事正文，忽略 metadata_text(頁碼等)
+        final lines = block['story_lines'] as List<dynamic>?;
+        if (lines != null && lines.isNotEmpty) {
+          validSentences.add(lines.join(""));
         }
       }
-      return {'isBook': false, 'text': ''};
+
+      final finalResult = validSentences.join(" ");
+
+      return {
+        'isBook': true,
+        'text': finalResult,
+      };
     } on DioException catch (e) {
       String errMsg = '網路請求錯誤: ${e.message}';
       if (e.response != null) {
