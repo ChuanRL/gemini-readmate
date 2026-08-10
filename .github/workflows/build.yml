@@ -57,7 +57,6 @@ jobs:
               }
           """
           content = content.replace("buildTypes {", block + "\n    buildTypes {")
-          content = content.replace("getByName(\"debug\") {", "getByName(\"debug\") {\n            signingConfig = signingConfigs.getByName(\"debug\")")
           
           with open("android/app/build.gradle.kts", "w") as f:
               f.write(content)
@@ -71,10 +70,10 @@ jobs:
         run: flutter build apk --debug
         
       - name: Rename APK
-        run: mv build/app/outputs/flutter-apk/app-debug.apk build/app/outputs/flutter-apk/GeminiReadMate-v0.3.9.apk
+        run: mv build/app/outputs/flutter-apk/app-debug.apk build/app/outputs/flutter-apk/GeminiReadMate-v0.3.10.apk
         
       - name: Upload APK
         uses: actions/upload-artifact@v7
         with:
           name: GeminiReadMate-APK
-          path: build/app/outputs/flutter-apk/GeminiReadMate-v0.3.9.apk
+          path: build/app/outputs/flutter-apk/GeminiReadMate-v0.3.10.apk
