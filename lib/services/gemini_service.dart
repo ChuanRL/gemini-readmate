@@ -13,15 +13,15 @@ class GeminiService {
   static String? _cachedModel;
   static CancelToken? _cancelToken;
 
-  /// 結構化 Prompt：強制過濾相鄰邊緣殘頁
+  /// 結構化 Prompt：針對繁體中文直書(右至左)與跨頁殘缺頁面優化
   static const String _strictOcrPrompt =
-      'You are a reading assistant for children.\n'
-      'Rules:\n'
-      '1. Identify the PRIMARY full page in the image. Extract and read ONLY the complete text from this PRIMARY page.\n'
-      '2. If there are edge fragments of an adjacent page, strictly IGNORE them.\n'
-      '3. If it\'s a partial page, read ONLY complete paragraphs.\n'
-      '4. If it\'s a 2-page spread, read both pages in order.\n'
-      '5. No hallucination, guessing, preamble, or postscript. Just the text.\n'
+      'You are a reading assistant for children reading a Traditional Chinese book.\n'
+      'CRITICAL RULES for Vertical Text Layout (直書):\n'
+      '1. The text is written vertically and read from RIGHT to LEFT. You must transcribe the columns strictly in this right-to-left order.\n'
+      '2. Identify the PRIMARY, fully-visible page. Extract and read ONLY the complete text from this PRIMARY page.\n'
+      '3. IGNORE any partial edge fragments or single columns from an adjacent page (e.g. if the left edge shows cut-off words, ignore them entirely).\n'
+      '4. If it\'s a 2-page spread, read the right page first, then the left page.\n'
+      '5. Output ONLY the extracted text. No hallucination, guessing, preamble, or postscript.\n'
       '6. If no text is found, say: "沒有找到文字喔"';
 
   static String _getBaseUrl() {
@@ -71,7 +71,7 @@ class GeminiService {
   static Future<void> sendImageAndRead({
     required String apiKey,
     required String base64Jpeg,
-    required void Function(Uint8List audioBytes) onAudioReceived,
+    required void Function(Uint8List audioBytes, String mimeType) onAudioReceived,
     required void Function(String text) onTextReceived,
   }) async {
     final modelName = await _discoverFlashModel(apiKey);
@@ -140,7 +140,7 @@ class GeminiService {
               if (mime.startsWith('audio/')) {
                 final base64Audio = part['inlineData']['data'] as String;
                 final audioBytes = base64Decode(base64Audio);
-                onAudioReceived(audioBytes);
+                onAudioReceived(audioBytes, mime);
               }
             }
           }

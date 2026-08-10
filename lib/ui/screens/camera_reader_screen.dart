@@ -25,7 +25,16 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
   final AudioPlayer _audioPlayer = AudioPlayer();
   ReaderState _state = ReaderState.scanning;
   String _displayText = '';
+  String _debugLogs = ''; // 用於顯示除錯訊息
   bool _isConnecting = false;
+
+  void _addDebugLog(String log) {
+    if (mounted) {
+      setState(() {
+        _debugLogs += '${DateTime.now().toIso8601String().substring(11, 19)} $log\n';
+      });
+    }
+  }
 
   // 影像穩定度偵測相關變數
   bool _isDetecting = false;
@@ -192,8 +201,11 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
     setState(() {
       _state = ReaderState.reading;
       _displayText = '';
+      _debugLogs = '';
       _isConnecting = true;
     });
+
+    _addDebugLog('開始拍照並上傳...');
 
     try {
       final image = await _controller!.takePicture();
@@ -204,20 +216,39 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
       await GeminiService.sendImageAndRead(
         apiKey: apiKey,
         base64Jpeg: base64Jpeg,
-        onAudioReceived: (Uint8List audioBytes) async {
+        onAudioReceived: (Uint8List audioBytes, String mimeType) async {
           try {
-            // Gemini 預設回傳 24kHz 16-bit 單聲道 PCM
-            final wavData = _addWavHeader(audioBytes, 24000, 1);
-            // 寫入暫存檔播放 (解決 Android 對記憶體串流支援度不佳的問題)
+            _addDebugLog('收到音訊, 格式: $mimeType, 大小: ${audioBytes.length} bytes');
+            
             final tempDir = await getTemporaryDirectory();
-            final file = File('${tempDir.path}/gemini_audio.wav');
-            await file.writeAsBytes(wavData);
-            await _audioPlayer.play(DeviceFileSource(file.path));
+            
+            // 檢查是否為裸 PCM 音訊
+            if (mimeType.contains('pcm') || mimeType.contains('L16') || mimeType.contains('l16')) {
+              _addDebugLog('判斷為 PCM，寫入 WAV 標頭...');
+              final wavData = _addWavHeader(audioBytes, 24000, 1);
+              final file = File('${tempDir.path}/gemini_audio.wav');
+              await file.writeAsBytes(wavData);
+              _addDebugLog('暫存 WAV 檔案完成，準備播放');
+              await _audioPlayer.play(DeviceFileSource(file.path));
+            } else {
+              // 已經是編碼好的音訊 (mp3, wav, ogg 等)
+              _addDebugLog('判斷為編碼音訊，直接儲存...');
+              String ext = '.mp3';
+              if (mimeType.contains('wav')) ext = '.wav';
+              if (mimeType.contains('ogg')) ext = '.ogg';
+              
+              final file = File('${tempDir.path}/gemini_audio$ext');
+              await file.writeAsBytes(audioBytes);
+              _addDebugLog('暫存 $ext 檔案完成，準備播放');
+              await _audioPlayer.play(DeviceFileSource(file.path));
+            }
           } catch (e) {
-            _showErrorDialog('播放音訊失敗: $e');
+            _addDebugLog('❌ 播放失敗: $e');
+            _showErrorDialog('播放音訊失敗: $e\nMimeType: $mimeType\nSize: ${audioBytes.length}');
           }
         },
         onTextReceived: (String text) {
+          _addDebugLog('收到部分文字內容...');
           if (mounted) {
             setState(() {
               _displayText += text;
@@ -225,7 +256,9 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
           }
         },
       );
+      _addDebugLog('API 請求與接收完成。');
     } catch (e) {
+      _addDebugLog('❌ 發生錯誤: $e');
       _showErrorDialog(e.toString());
       if (mounted) {
         setState(() {
@@ -294,13 +327,36 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
               child: _displayText.isNotEmpty
                   ? SingleChildScrollView(
                       padding: const EdgeInsets.fromLTRB(24, 120, 24, 160),
-                      child: Text(
-                        _displayText,
-                        style: const TextStyle(
-                          fontSize: 22,
-                          color: Colors.brown,
-                          height: 1.8,
-                        ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Text(
+                            _displayText,
+                            style: const TextStyle(
+                              fontSize: 22,
+                              color: Colors.brown,
+                              height: 1.8,
+                            ),
+                          ),
+                          if (_debugLogs.isNotEmpty) ...[
+                            const SizedBox(height: 32),
+                            Container(
+                              padding: const EdgeInsets.all(12),
+                              decoration: BoxDecoration(
+                                color: Colors.black87,
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: SelectableText(
+                                _debugLogs,
+                                style: const TextStyle(
+                                  color: Colors.greenAccent,
+                                  fontSize: 12,
+                                  fontFamily: 'monospace',
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
                       ),
                     )
                   : const Center(
