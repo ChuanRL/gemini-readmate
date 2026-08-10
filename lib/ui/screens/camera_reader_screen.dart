@@ -23,6 +23,13 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
   String _displayText = '';
   bool _isConnecting = false;
 
+  // 影像穩定度偵測相關變數
+  bool _isDetecting = false;
+  int _stableFrameCount = 0;
+  List<int>? _previousLuminance;
+  static const int _stabilityThreshold = 15; // 容忍的像素平均差異 (越低越嚴格)
+  static const int _requiredStableFrames = 15; // 約 1.5 ~ 2.5 秒的穩定幀數
+
   @override
   void initState() {
     super.initState();
@@ -37,34 +44,119 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
         cameras.first,
         ResolutionPreset.medium,
         enableAudio: false,
+        imageFormatGroup: ImageFormatGroup.yuv420, // Android 預設，利於提取亮度
       );
       await _controller!.initialize();
-      if (mounted) setState(() {});
+      if (mounted) {
+        setState(() {});
+        _startStabilityDetection();
+      }
     }
+  }
+
+  /// 顯示詳細錯誤對話框 (支援文字選取複製)
+  void _showErrorDialog(String error) {
+    if (!mounted) return;
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('發生錯誤'),
+        content: SelectableText(error), // 允許長按複製
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('確定'),
+          )
+        ],
+      ),
+    );
+  }
+
+  /// 啟動影像串流進行穩定度偵測
+  void _startStabilityDetection() {
+    if (_controller == null || !_controller!.value.isInitialized || _isDetecting) return;
+    _isDetecting = true;
+    _stableFrameCount = 0;
+    _previousLuminance = null;
+
+    _controller!.startImageStream((CameraImage image) {
+      if (_state != ReaderState.scanning || _isConnecting) return;
+
+      final plane = image.planes[0]; // Y-plane (亮度)
+      final bytes = plane.bytes;
+      final width = image.width;
+      final height = image.height;
+      
+      // 抽樣中間一列的像素 (約 50 個點)，降低 CPU 負載
+      final step = height ~/ 50;
+      if (step <= 0) return;
+      
+      final currentLuminance = <int>[];
+      final centerX = width ~/ 2;
+      final bytesPerPixel = plane.bytesPerPixel ?? 1;
+      
+      for (var y = 0; y < height; y += step) {
+        final index = y * plane.bytesPerRow + centerX * bytesPerPixel;
+        if (index < bytes.length) {
+          currentLuminance.add(bytes[index]);
+        }
+      }
+
+      if (_previousLuminance != null && _previousLuminance!.length == currentLuminance.length) {
+        int totalDiff = 0;
+        for (var i = 0; i < currentLuminance.length; i++) {
+          totalDiff += (currentLuminance[i] - _previousLuminance![i]).abs();
+        }
+        final avgDiff = totalDiff / currentLuminance.length;
+        
+        if (avgDiff < _stabilityThreshold) {
+          _stableFrameCount++;
+          if (_stableFrameCount >= _requiredStableFrames) {
+            _triggerAutoCapture();
+          }
+        } else {
+          _stableFrameCount = 0; // 手部晃動，重置計數
+        }
+      }
+      _previousLuminance = currentLuminance;
+    });
+  }
+
+  /// 達成穩定條件，觸發拍照
+  Future<void> _triggerAutoCapture() async {
+    if (_isConnecting || _state != ReaderState.scanning) return;
+    await _captureAndSend();
   }
 
   /// 拍照並傳送給 Gemini
   Future<void> _captureAndSend() async {
     if (_controller == null || !_controller!.value.isInitialized) return;
 
+    // 拍照前必須停止影像串流
+    if (_isDetecting) {
+      await _controller!.stopImageStream();
+      _isDetecting = false;
+    }
+
     final apiKey = await StorageService.getApiKey();
     if (apiKey == null || apiKey.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('請先設定 API Key')),
       );
+      _startStabilityDetection(); // 恢復串流
       return;
     }
+
+    setState(() {
+      _state = ReaderState.reading;
+      _displayText = '';
+      _isConnecting = true;
+    });
 
     try {
       final image = await _controller!.takePicture();
       final bytes = await image.readAsBytes();
       final base64Jpeg = base64Encode(bytes);
-
-      setState(() {
-        _state = ReaderState.reading;
-        _displayText = '';
-        _isConnecting = true;
-      });
 
       // 傳送圖片給 Gemini REST API
       await GeminiService.sendImageAndRead(
@@ -72,7 +164,6 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
         base64Jpeg: base64Jpeg,
         onAudioReceived: (Uint8List audioBytes) {
           // 收到語音資料 (PCM 或 WAV)
-          // v0.3 MVP 確保通路正常，後續實作播放器
         },
         onTextReceived: (String text) {
           if (mounted) {
@@ -83,10 +174,12 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
         },
       );
     } catch (e) {
+      _showErrorDialog(e.toString());
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('處理失敗：$e')),
-        );
+        setState(() {
+          _state = ReaderState.scanning;
+        });
+        _startStabilityDetection();
       }
     } finally {
       if (mounted) {
@@ -114,10 +207,14 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
       _displayText = '';
       _isConnecting = false;
     });
+    _startStabilityDetection(); // 重新啟動穩定度偵測
   }
 
   @override
   void dispose() {
+    if (_isDetecting) {
+      _controller?.stopImageStream();
+    }
     _controller?.dispose();
     GeminiService.cancelRequest();
     super.dispose();
@@ -196,7 +293,7 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
             ),
           ),
 
-          // ═══ 掃描中：拍照按鈕 ═══
+          // ═══ 掃描中：拍照按鈕 (手動備用) ═══
           if (_state == ReaderState.scanning && cameraReady && !_isConnecting)
             Positioned(
               bottom: 60,

@@ -81,66 +81,77 @@ class GeminiService {
     _cancelToken = CancelToken();
 
     final dio = Dio();
-    final response = await dio.post(
-      url,
-      cancelToken: _cancelToken,
-      data: {
-        "system_instruction": {
-          "parts": [
-            {"text": systemInstruction}
-          ]
-        },
-        "contents": [
-          {
-            "role": "user",
+    try {
+      final response = await dio.post(
+        url,
+        cancelToken: _cancelToken,
+        data: {
+          "system_instruction": {
             "parts": [
-              {
-                "inlineData": {
-                  "mimeType": "image/jpeg",
-                  "data": base64Jpeg
-                }
-              },
-              {
-                "text": "請朗讀這張圖片中的所有文字。"
-              }
+              {"text": systemInstruction}
             ]
-          }
-        ],
-        "generationConfig": {
-          // 強制要求模型回傳音訊
-          "responseModalities": ["AUDIO"],
-          "speechConfig": {
-            "voiceConfig": {
-              "prebuiltVoiceConfig": {
-                // Aoede, Charon, Fenrir, Kore, Puck
-                "voiceName": "Puck"
+          },
+          "contents": [
+            {
+              "role": "user",
+              "parts": [
+                {
+                  "inlineData": {
+                    "mimeType": "image/jpeg",
+                    "data": base64Jpeg
+                  }
+                },
+                {
+                  "text": "請朗讀這張圖片中的所有文字。"
+                }
+              ]
+            }
+          ],
+          "generationConfig": {
+            // 強制要求模型回傳音訊
+            "responseModalities": ["AUDIO"],
+            "speechConfig": {
+              "voiceConfig": {
+                "prebuiltVoiceConfig": {
+                  // Aoede, Charon, Fenrir, Kore, Puck
+                  "voiceName": "Puck"
+                }
               }
             }
           }
-        }
-      },
-    );
+        },
+      );
 
-    final candidates = response.data['candidates'] as List<dynamic>?;
-    if (candidates != null && candidates.isNotEmpty) {
-      final parts = candidates[0]['content']['parts'] as List<dynamic>?;
-      if (parts != null) {
-        for (var part in parts) {
-          // 處理文字回傳
-          if (part['text'] != null) {
-            onTextReceived(part['text']);
-          }
-          // 處理音訊回傳
-          if (part['inlineData'] != null) {
-            final mime = part['inlineData']['mimeType'] as String;
-            if (mime.startsWith('audio/')) {
-              final base64Audio = part['inlineData']['data'] as String;
-              final audioBytes = base64Decode(base64Audio);
-              onAudioReceived(audioBytes);
+      final candidates = response.data['candidates'] as List<dynamic>?;
+      if (candidates != null && candidates.isNotEmpty) {
+        final parts = candidates[0]['content']['parts'] as List<dynamic>?;
+        if (parts != null) {
+          for (var part in parts) {
+            // 處理文字回傳
+            if (part['text'] != null) {
+              onTextReceived(part['text']);
+            }
+            // 處理音訊回傳
+            if (part['inlineData'] != null) {
+              final mime = part['inlineData']['mimeType'] as String;
+              if (mime.startsWith('audio/')) {
+                final base64Audio = part['inlineData']['data'] as String;
+                final audioBytes = base64Decode(base64Audio);
+                onAudioReceived(audioBytes);
+              }
             }
           }
         }
       }
+    } on DioException catch (e) {
+      String errMsg = '網路請求錯誤: ${e.message}';
+      if (e.response != null) {
+        errMsg += '\n伺服器回應狀態碼: ${e.response!.statusCode}';
+        errMsg += '\n伺服器回應內容: ${e.response!.data}';
+      }
+      throw Exception(errMsg);
+    } catch (e) {
+      throw Exception('未知錯誤: $e');
     }
   }
 

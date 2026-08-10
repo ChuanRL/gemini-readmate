@@ -9,10 +9,10 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       
       - name: Set up Java
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '17'
@@ -48,8 +48,11 @@ jobs:
       - name: Build APK
         run: flutter build apk --debug
         
+      - name: Rename APK
+        run: mv build/app/outputs/flutter-apk/app-debug.apk build/app/outputs/flutter-apk/GeminiReadMate-v0.3.1.apk
+        
       - name: Upload APK
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
-          name: gemini_readmate_v0.3-debug
-          path: build/app/outputs/flutter-apk/app-debug.apk
+          name: GeminiReadMate-APK
+          path: build/app/outputs/flutter-apk/GeminiReadMate-v0.3.1.apk
