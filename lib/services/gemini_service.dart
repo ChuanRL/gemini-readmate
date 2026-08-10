@@ -67,23 +67,18 @@ class GeminiService {
     }
   }
 
-  /// 傳送圖片與 Prompt 進行單次 REST API 請求，要求文字與音訊雙重回傳
-  static Future<void> sendImageAndRead({
+  /// 階段一：視覺 OCR (僅萃取文字)
+  static Future<String> extractTextFromImage({
     required String apiKey,
     required String base64Jpeg,
-    required void Function(Uint8List audioBytes, String mimeType) onAudioReceived,
-    required void Function(String text) onTextReceived,
   }) async {
     final modelName = await _discoverFlashModel(apiKey);
     final baseUrl = _getBaseUrl();
     final url = '$baseUrl/models/$modelName:generateContent?key=$apiKey';
 
-    final userPrompt = StorageService.getPrompt();
-    final systemInstruction = '$_strictOcrPrompt\n\nAdditional user instructions: $userPrompt';
-
     _cancelToken = CancelToken();
-
     final dio = Dio();
+    
     try {
       final response = await dio.post(
         url,
@@ -91,7 +86,7 @@ class GeminiService {
         data: {
           "system_instruction": {
             "parts": [
-              {"text": systemInstruction}
+              {"text": _strictOcrPrompt}
             ]
           },
           "contents": [
@@ -105,18 +100,80 @@ class GeminiService {
                   }
                 },
                 {
-                  "text": "請朗讀這張圖片中的所有文字。"
+                  "text": "請辨識這張圖片中的文字。"
+                }
+              ]
+            }
+          ]
+        },
+      );
+
+      final candidates = response.data['candidates'] as List<dynamic>?;
+      if (candidates != null && candidates.isNotEmpty) {
+        final parts = candidates[0]['content']['parts'] as List<dynamic>?;
+        if (parts != null) {
+          for (var part in parts) {
+            if (part['text'] != null) {
+              return part['text'] as String;
+            }
+          }
+        }
+      }
+      return '沒有找到文字喔';
+    } on DioException catch (e) {
+      String errMsg = '網路請求錯誤: ${e.message}';
+      if (e.response != null) {
+        errMsg += '\n伺服器回應內容: ${e.response!.data}';
+      }
+      throw Exception(errMsg);
+    } catch (e) {
+      throw Exception('未知錯誤: $e');
+    }
+  }
+
+  /// 階段二：TTS 語音生成 (帶入使用者自訂的 Prompt 控制語音)
+  static Future<void> generateAudioFromText({
+    required String apiKey,
+    required String text,
+    required void Function(Uint8List audioBytes, String mimeType) onAudioReceived,
+  }) async {
+    if (text.isEmpty || text == '沒有找到文字喔') return;
+
+    final modelName = await _discoverFlashModel(apiKey);
+    final baseUrl = _getBaseUrl();
+    final url = '$baseUrl/models/$modelName:generateContent?key=$apiKey';
+    
+    final userPrompt = StorageService.getPrompt();
+    final ttsCommand = '[請將以下文字轉換為語音，不要加入任何前後廢話]';
+
+    _cancelToken = CancelToken();
+    final dio = Dio();
+
+    try {
+      final response = await dio.post(
+        url,
+        cancelToken: _cancelToken,
+        data: {
+          "system_instruction": {
+            "parts": [
+              {"text": userPrompt}
+            ]
+          },
+          "contents": [
+            {
+              "role": "user",
+              "parts": [
+                {
+                  "text": "$ttsCommand\n\n$text"
                 }
               ]
             }
           ],
           "generationConfig": {
-            // 強制要求模型回傳音訊
             "responseModalities": ["AUDIO"],
             "speechConfig": {
               "voiceConfig": {
                 "prebuiltVoiceConfig": {
-                  // Aoede, Charon, Fenrir, Kore, Puck
                   "voiceName": "Puck"
                 }
               }
@@ -130,11 +187,6 @@ class GeminiService {
         final parts = candidates[0]['content']['parts'] as List<dynamic>?;
         if (parts != null) {
           for (var part in parts) {
-            // 處理文字回傳
-            if (part['text'] != null) {
-              onTextReceived(part['text']);
-            }
-            // 處理音訊回傳
             if (part['inlineData'] != null) {
               final mime = part['inlineData']['mimeType'] as String;
               if (mime.startsWith('audio/')) {
@@ -147,14 +199,13 @@ class GeminiService {
         }
       }
     } on DioException catch (e) {
-      String errMsg = '網路請求錯誤: ${e.message}';
+      String errMsg = '語音生成錯誤: ${e.message}';
       if (e.response != null) {
-        errMsg += '\n伺服器回應狀態碼: ${e.response!.statusCode}';
         errMsg += '\n伺服器回應內容: ${e.response!.data}';
       }
       throw Exception(errMsg);
     } catch (e) {
-      throw Exception('未知錯誤: $e');
+      throw Exception('語音生成發生錯誤: $e');
     }
   }
 

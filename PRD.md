@@ -30,18 +30,14 @@
 ### 2.3 Gemini API 模型選擇與結構化 Prompt 架構
 *   **最佳模型策略：鎖定 `Gemini Flash` 系列**
     *   *動態調用機制*：每次 App 啟動時呼叫 `/models` 端點讀取可用模型，**強制排除 `omni` (無免費額度)、`live`、`tts`**，並過濾出純 `Flash` 系列中版本號最高最新的端點。如果找不到，直接拋出錯誤，**絕不寫死保底模型**。
-    *   *音訊架構*：不使用 `gemini_live`，改用 REST API 的 `generateContent` 並設定 `responseModalities: ["AUDIO"]`。App 接收回傳的原始 PCM 音訊後，在手機端動態掛上 WAV 標頭並寫入暫存檔，透過 `audioplayers` 播放。
-*   **精簡與結構化 Prompt 注入**：為了徹底消除 AI 幻覺與處理殘缺頁面，背景 Prompt 必須極度精簡，重點放在「排除相鄰殘頁」與「完整段落」。
-    1.  **隱藏的固定 Prompt**：
-        > You are a reading assistant for children.
-        > Rules:
-        > 1. Extract and read ONLY the complete text from the PRIMARY full page in the image.
-        > 2. If there are edge fragments of an adjacent page, strictly IGNORE them.
-        > 3. If it's a partial page, read ONLY complete paragraphs.
-        > 4. If it's a 2-page spread, read both pages in order.
-        > 5. No hallucination, guessing, preamble, or postscript. Just the text.
-        > 6. If no text is found, say: "沒有找到文字喔"
-    2.  **使用者個性化 Prompt**：附加於上述固定 Prompt 之後，要求 Gemini 遵循使用者的語速、口音等額外指示。
+    *   *語音架構 (禁用原生 TTS)*：本專案嚴格**禁用手機自帶的原生 TTS**，一律由 Gemini 生成自然語音。由於標準 Flash 模型的 REST API 在輸入為多模態（包含圖片）時，往往不支援直接輸出音訊，因此必須採用**兩階段分離架構**。
+*   **兩階段 API 處理與雙 Prompt 注入機制**：
+    1.  **階段一 (視覺 OCR - 萃取與除錯)**：將相機畫面送入 Gemini 進行辨識。
+        *   *後台固定 Prompt*：「You are a reading assistant. Extract and read ONLY the complete text from the PRIMARY full page. IGNORE partial edge fragments or isolated words from adjacent pages. Output ONLY the extracted text. No hallucination.」
+        *   *目標*：限制 AI 只能做圖片修正、裁除不需要的部位並輸出純文字。
+    2.  **階段二 (TTS 語音生成 - 結合使用者偏好)**：收到階段一的純文字後，再次呼叫 Gemini API 產生語音 (`responseModalities: ["AUDIO"]`)。
+        *   *合成 Prompt*：「[萃取出的文字] + [請將上述文字轉換為語音，不要加入任何前後廢話] + [使用者自訂的 Prompt]」。
+        *   *動態行為*：如果使用者設定的 Prompt 提及「遇到 6 歲以下兒童不宜的不要辨識」，在階段二會被解讀為「不要朗讀」，進而控制最終的語音輸出。
 
 ### 2.4 閱讀 UI 狀態機與隱藏設定入口
 1.  **隱藏設定入口**：在畫面的角落會有一個「半透明的上鎖圖示」。**長按**該圖示後，會進入「設定」頁面。
@@ -56,7 +52,7 @@
 *   **個性化 Prompt 設定欄**：
     *   提供一個支援複製、貼上與修改的大型文字輸入框。
     *   **預設值 (Default Value)**：該文字框預設將填入以下內容，讓使用者一目了然並可直接修改：
-        `中文以台灣說話方式朗讀，英語則以英格蘭口音，遇到6歲以下兒童不宜的不要朗讀，語速為0.9`
+        `這是一段要朗讀給兒童聽的故事。請用溫柔、生動的台灣中文語氣（或英格蘭口音英文）朗讀。若內容包含暴力或不適宜6歲幼童的情節，請不要朗讀。請控制語速在 0.9 左右，不疾不徐。`
 
 ---
 
@@ -78,11 +74,12 @@
 ---
 
 ## 5. 測試與打包規範（無 ADB 模式）
-1.  **自動打包**：執行 `flutter build apk --debug` 產出 APK。
-2.  **啟動本地 Server**：使用 Python HTTP Server 將輸出目錄公開。
-3.  **產出 QR Code**：自動抓取區域網路 IP 生成下載 QR Code。
-4.  **手機端安裝**：掃描螢幕上的 QR Code 直接安裝。
-5.  **App Icon**：採用已生成的「戴著眼鏡的小樹懶」作為 App Icon。
+1.  **簽章一致性 (靜態 Keystore)**：為解決 GitHub Actions 自動打包導致 `app-debug.apk` 簽章隨機變化、造成安裝時「套件不相容」必須解除安裝的問題，專案的 `android/app/` 目錄下必須存放一個固定的 `debug.keystore` 實體檔案，並修改 Gradle 將其綁定，確保本地與雲端編譯的 APK 簽章永久一致。
+2.  **自動打包**：執行 `flutter build apk --debug` 產出 APK。
+3.  **啟動本地 Server**：使用 Python HTTP Server 將輸出目錄公開。
+4.  **產出 QR Code**：自動抓取區域網路 IP 生成下載 QR Code。
+5.  **手機端安裝**：掃描螢幕上的 QR Code 直接安裝。
+6.  **App Icon**：採用已生成的「戴著眼鏡的小樹懶」作為 App Icon。
 
 ---
 

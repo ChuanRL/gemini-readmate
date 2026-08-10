@@ -205,20 +205,48 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
       _isConnecting = true;
     });
 
-    _addDebugLog('開始拍照並上傳...');
-
     try {
       final image = await _controller!.takePicture();
       final bytes = await image.readAsBytes();
       final base64Jpeg = base64Encode(bytes);
 
-      // 傳送圖片給 Gemini REST API
-      await GeminiService.sendImageAndRead(
+      _addDebugLog('【階段一】開始影像辨識...');
+      final stopwatch = Stopwatch()..start();
+      
+      // 1. 萃取文字 (OCR)
+      final extractedText = await GeminiService.extractTextFromImage(
         apiKey: apiKey,
         base64Jpeg: base64Jpeg,
+      );
+      
+      stopwatch.stop();
+      _addDebugLog('影像辨識完成 (耗時: ${stopwatch.elapsedMilliseconds}ms)');
+      
+      if (!mounted) return;
+      setState(() {
+        _displayText = extractedText;
+      });
+
+      // 如果沒有找到文字，或者使用者設定的 Prompt 明確指示「不要朗讀」，可以在此被觸發
+      if (extractedText == '沒有找到文字喔') {
+        _addDebugLog('無文字，終止流程');
+        setState(() => _isConnecting = false);
+        return;
+      }
+
+      _addDebugLog('【階段二】開始語音生成...');
+      stopwatch.reset();
+      stopwatch.start();
+
+      // 2. 生成語音 (TTS)
+      await GeminiService.generateAudioFromText(
+        apiKey: apiKey,
+        text: extractedText,
         onAudioReceived: (Uint8List audioBytes, String mimeType) async {
           try {
-            _addDebugLog('收到音訊, 格式: $mimeType, 大小: ${audioBytes.length} bytes');
+            stopwatch.stop();
+            _addDebugLog('收到音訊 (耗時: ${stopwatch.elapsedMilliseconds}ms)');
+            _addDebugLog('格式: $mimeType, 大小: ${audioBytes.length} bytes');
             
             final tempDir = await getTemporaryDirectory();
             
@@ -246,17 +274,8 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
             _addDebugLog('❌ 播放失敗: $e');
             _showErrorDialog('播放音訊失敗: $e\nMimeType: $mimeType\nSize: ${audioBytes.length}');
           }
-        },
-        onTextReceived: (String text) {
-          _addDebugLog('收到部分文字內容...');
-          if (mounted) {
-            setState(() {
-              _displayText += text;
-            });
-          }
-        },
       );
-      _addDebugLog('API 請求與接收完成。');
+      _addDebugLog('API 兩階段流程完成。');
     } catch (e) {
       _addDebugLog('❌ 發生錯誤: $e');
       _showErrorDialog(e.toString());
