@@ -100,12 +100,14 @@ class GeminiService {
     _cancelToken = CancelToken();
     final dio = Dio();
     
-    // 依據 2026 最優化 System Instruction (僅保留視覺解析職責)
-    final systemInstruction = "你是一位專為閱讀障礙與幼童設計的視覺 OCR 專家。\n"
-        "請將畫面切分為不同的『獨立文字區塊』（可能是完整的一頁、一個專欄、或一個獨立段落）。\n"
-        "若畫面包含跨頁，請嚴格拆分為左右不同的區塊。\n"
-        "請將『頁碼、章節標題、書名』等非故事正文的附屬文字，隔離到 metadata_text 欄位，嚴禁混入 story_lines 之中。\n"
-        "針對『該區塊』，精準判定 is_cut_off：只要該區塊的文字被相機畫面邊緣切斷、或句意未完就被截斷，必須設為 true。";
+    // 依據 2026 最優化 System Instruction (嚴禁幻覺與支援全方位排版)
+    final systemInstruction = "你是一位極度嚴格的視覺 OCR 專家。\n"
+        "【最高指導原則】：你只能「一字不漏地擷取」圖片上實際印製的文字！\n"
+        "1. 嚴禁看圖說故事、嚴禁自己編造情節、嚴禁改寫或潤飾句子！就算圖片有插畫，請完全忽略插畫內容。\n"
+        "2. 本軟體服務於各國兒童。不論文字是直排、橫排、從左到右(如英文)、從右到左(如阿文)、或是書本被小孩子轉來轉去導致傾斜(如 43 度、90 度等)，你都必須具備強大的空間幾何還原能力，自動判斷該語言正確的邏輯閱讀順序，並精準還原正文順序。\n"
+        "3. 請將畫面切分為不同的『獨立文字區塊』（可能是完整的一頁、一個專欄、或一個獨立段落）。若畫面包含跨頁，請嚴格拆分為左右不同的區塊。\n"
+        "4. 請將『頁碼、章節標題、書名』等非故事正文的附屬文字，隔離到 metadata_text 欄位，嚴禁混入 story_lines 之中。\n"
+        "5. 針對『該區塊』，精準判定 is_cut_off：只要該區塊的文字被相機畫面邊緣切斷、或句意未完就被截斷，必須設為 true。";
 
     try {
       final response = await dio.post(
@@ -141,8 +143,8 @@ class GeminiService {
                 "properties": {
                   "block_type": {
                     "type": "STRING",
-                    "enum": ["FULL_PAGE", "PARAGRAPH", "COLUMN"],
-                    "description": "區塊類型"
+                    "enum": ["FULL_PAGE", "PARAGRAPH", "COLUMN", "TITLE"],
+                    "description": "區塊類型。若偵測到獨立一行且特別粗大的字體為標題，請標記為 TITLE。"
                   },
                   "is_cut_off": {
                     "type": "BOOLEAN",
@@ -150,12 +152,12 @@ class GeminiService {
                   },
                   "metadata_text": {
                     "type": "STRING",
-                    "description": "頁碼、書名、章節標題等不屬於故事正文的附屬文字。嚴禁混入 story_lines！"
+                    "description": "頁碼、書名等不屬於故事正文的附屬文字。嚴禁混入 story_lines！"
                   },
                   "story_lines": {
                     "type": "ARRAY",
                     "items": { "type": "STRING" },
-                    "description": "純淨的故事正文。依照語系正確閱讀順序排列。"
+                    "description": "純淨的故事正文(或標題文字)。依照語系正確閱讀順序排列。"
                   }
                 },
                 "required": ["block_type", "is_cut_off", "story_lines"]
@@ -192,7 +194,7 @@ class GeminiService {
         return {'isBook': false, 'text': ''};
       }
 
-      List<String> validSentences = [];
+      List<Map<String, dynamic>> finalBlocks = [];
       for (var block in blocks) {
         // Dart 端無腦過濾邏輯：只要 is_cut_off 為 true，整塊丟棄
         if (block['is_cut_off'] == true) {
@@ -203,15 +205,16 @@ class GeminiService {
         // 只提取純淨的故事正文，忽略 metadata_text(頁碼等)
         final lines = block['story_lines'] as List<dynamic>?;
         if (lines != null && lines.isNotEmpty) {
-          validSentences.add(lines.join(""));
+          finalBlocks.add({
+            'text': lines.join(""),
+            'isTitle': block['block_type'] == 'TITLE'
+          });
         }
       }
 
-      final finalResult = validSentences.join(" ");
-
       return {
         'isBook': true,
-        'text': finalResult,
+        'blocks': finalBlocks, // 回傳保留 metadata 的陣列
       };
 
     } on DioException catch (e) {

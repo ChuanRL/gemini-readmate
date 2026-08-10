@@ -22,12 +22,13 @@ enum ReaderState { scanning, reading, paused }
 
 class _AudioChunk {
   final String text;
+  final bool isTitle;
   String? audioFilePath;
   bool isFetching = false;
   bool isReady = false;
   bool isError = false;
   
-  _AudioChunk(this.text);
+  _AudioChunk(this.text, {this.isTitle = false});
 }
 
 class _CameraReaderScreenState extends State<CameraReaderScreen> {
@@ -64,8 +65,15 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
     _initCamera();
     
     // 監聽播放完成事件，自動播放下一句
-    _audioPlayer.onPlayerComplete.listen((_) {
+    _audioPlayer.onPlayerComplete.listen((_) async {
       if (_state == ReaderState.reading) {
+        if (_currentPlayingIndex >= 0 && _currentPlayingIndex < _chunks.length) {
+          final currentChunk = _chunks[_currentPlayingIndex];
+          if (currentChunk.isTitle) {
+            _addDebugLog('💤 標題播畢，暫停 0.8 秒換氣...');
+            await Future.delayed(const Duration(milliseconds: 800));
+          }
+        }
         _playNextChunk();
       }
     });
@@ -245,14 +253,17 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
       _addDebugLog('影像辨識完成 (耗時: ${stopwatch.elapsedMilliseconds}ms)');
       
       final bool isBook = extractedData['isBook'];
-      final String extractedText = extractedData['text'];
+      final List<dynamic> blocksDynamic = extractedData['blocks'] ?? [];
+      final List<Map<String, dynamic>> blocks = blocksDynamic.cast<Map<String, dynamic>>();
+      
+      final String extractedText = blocks.map((b) => b['text'] as String).join(' ');
 
       if (!mounted) return;
       setState(() {
         _displayText = extractedText.isNotEmpty ? extractedText : '未辨識到有效文字';
       });
 
-      if (!isBook || extractedText.isEmpty) {
+      if (!isBook || blocks.isEmpty) {
         _addDebugLog('判斷為非書本或無文字，終止流程');
         if (!isBook) {
           _showErrorDialog('這似乎不是一本書，請對準書本重新拍攝！');
@@ -264,7 +275,7 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
       }
 
       _addDebugLog('【階段二】開始語音生成 (管線化串流)...');
-      _startPipelinedPlayback(apiKey, extractedText);
+      _startPipelinedPlayback(apiKey, blocks);
       
       if (mounted) {
         setState(() {
@@ -288,38 +299,50 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
   }
 
   /// 啟動管線化邊下邊播 (Pipelined Chunking)
-  void _startPipelinedPlayback(String apiKey, String fullText) {
-    // 1. 嚴格切句：只在「。」或「.」後面切割，保留標點符號，以維持閱讀障礙學生的完整語意體驗
-    final RegExp regex = RegExp(r'([^。.]+[。.]*)');
-    final matches = regex.allMatches(fullText);
-    
-    final List<String> allSentences = matches
-        .map((m) => m.group(0)?.trim() ?? '')
-        .where((s) => s.isNotEmpty)
-        .toList();
-
-    if (allSentences.isEmpty) return;
-
-    // 2. 指數型切塊 (Exponential Chunking): 2, 5, 12, 30, 70...
+  void _startPipelinedPlayback(String apiKey, List<Map<String, dynamic>> blocks) {
     _chunks.clear();
     List<int> chunkSizes = [2, 5, 12, 30, 70];
-    int currentSentenceIdx = 0;
     int sizeIdx = 0;
 
-    while (currentSentenceIdx < allSentences.length) {
-      int takeCount = sizeIdx < chunkSizes.length ? chunkSizes[sizeIdx] : chunkSizes.last;
-      
-      int endIdx = currentSentenceIdx + takeCount;
-      if (endIdx > allSentences.length) endIdx = allSentences.length;
+    for (var block in blocks) {
+      final text = block['text'] as String;
+      final isTitle = block['isTitle'] as bool? ?? false;
 
-      final chunkSentences = allSentences.sublist(currentSentenceIdx, endIdx);
-      final combinedText = chunkSentences.join('');
-      
-      _chunks.add(_AudioChunk(combinedText));
-      
-      currentSentenceIdx = endIdx;
-      sizeIdx++;
+      if (isTitle) {
+        // 如果是標題，強制獨立切成一塊
+        _chunks.add(_AudioChunk(text, isTitle: true));
+      } else {
+        // 1. 嚴格切句：只在「。」或「.」後面切割，保留標點符號
+        final RegExp regex = RegExp(r'([^。.]+[。.]*)');
+        final matches = regex.allMatches(text);
+        
+        final List<String> allSentences = matches
+            .map((m) => m.group(0)?.trim() ?? '')
+            .where((s) => s.isNotEmpty)
+            .toList();
+
+        int currentSentenceIdx = 0;
+        // 2. 指數型切塊 (Exponential Chunking)
+        while (currentSentenceIdx < allSentences.length) {
+          int takeCount = sizeIdx < chunkSizes.length ? chunkSizes[sizeIdx] : chunkSizes.last;
+          
+          int endIdx = currentSentenceIdx + takeCount;
+          if (endIdx > allSentences.length) endIdx = allSentences.length;
+
+          final chunkSentences = allSentences.sublist(currentSentenceIdx, endIdx);
+          final combinedText = chunkSentences.join('');
+          
+          if (combinedText.trim().isNotEmpty) {
+            _chunks.add(_AudioChunk(combinedText));
+          }
+          
+          currentSentenceIdx = endIdx;
+          sizeIdx++;
+        }
+      }
     }
+
+    if (_chunks.isEmpty) return;
 
     _currentPlayingIndex = -1;
     _isPrefetching = false;
