@@ -29,7 +29,7 @@ class GeminiService {
     return custom.isNotEmpty ? custom : _defaultBaseUrl;
   }
 
-  /// 動態查詢最新可用的 Flash 模型 (排除 live, tts 限制，找出純 flash 最高版本)
+  /// 動態查詢最新可用的 Flash 模型 (排除 live, tts, omni 限制，找出純 flash 最高版本)
   static Future<String> _discoverFlashModel(String apiKey) async {
     if (_cachedModel != null) return _cachedModel!;
 
@@ -39,12 +39,15 @@ class GeminiService {
       final resp = await dio.get('$baseUrl/models', queryParameters: {'key': apiKey});
       final models = (resp.data['models'] as List<dynamic>?) ?? [];
 
-      // 篩選包含 'flash' 的模型名稱，並排除特定的變體以確保是標準版
+      // 篩選包含 'flash' 的模型名稱，並排除特定的變體以確保是標準版且有免費額度
       final flashModels = models
           .map((m) => m['name'] as String)
           .where((name) {
             final lower = name.toLowerCase();
-            return lower.contains('flash') && !lower.contains('live') && !lower.contains('tts');
+            return lower.contains('flash') && 
+                   !lower.contains('live') && 
+                   !lower.contains('tts') && 
+                   !lower.contains('omni'); // omni 免費額度為 0，必須排除
           })
           .toList();
 
@@ -54,14 +57,14 @@ class GeminiService {
         _cachedModel = flashModels.last.replaceFirst('models/', '');
         print('[GeminiService] 選擇的 Flash 模型: $_cachedModel');
         return _cachedModel!;
+      } else {
+        throw Exception('在您的 API Key 權限中找不到可用的 Flash 模型。');
       }
-    } catch (_) {
-      // 忽略錯誤，走 fallback
+    } on DioException catch (e) {
+      throw Exception('無法取得模型列表: ${e.message}\n${e.response?.data ?? ""}');
+    } catch (e) {
+      throw Exception('讀取模型時發生未知的錯誤: $e');
     }
-
-    // Fallback 底線：Gemini 3.6 Flash
-    _cachedModel = 'gemini-3.6-flash';
-    return _cachedModel!;
   }
 
   /// 傳送圖片與 Prompt 進行單次 REST API 請求，要求文字與音訊雙重回傳

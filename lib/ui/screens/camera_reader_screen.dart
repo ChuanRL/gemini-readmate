@@ -59,12 +59,16 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
     if (!mounted) return;
     showDialog(
       context: context,
+      barrierDismissible: false, // 強制使用者點擊按鈕，避免誤觸關閉
       builder: (ctx) => AlertDialog(
         title: const Text('發生錯誤'),
-        content: SelectableText(error), // 允許長按複製
+        content: SingleChildScrollView(child: SelectableText(error)),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(ctx),
+            onPressed: () {
+              Navigator.pop(ctx);
+              _startStabilityDetection(); // 使用者確認後才重啟自動偵測
+            },
             child: const Text('確定'),
           )
         ],
@@ -77,7 +81,7 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
     if (_controller == null || !_controller!.value.isInitialized || _isDetecting) return;
     _isDetecting = true;
     _stableFrameCount = 0;
-    _previousLuminance = null;
+    _previousLuminance = null; // 這裡的 previousLuminance 將作為「基準幀 (Reference Frame)」
 
     _controller!.startImageStream((CameraImage image) {
       if (_state != ReaderState.scanning || _isConnecting) return;
@@ -102,23 +106,33 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
         }
       }
 
-      if (_previousLuminance != null && _previousLuminance!.length == currentLuminance.length) {
+      if (_previousLuminance == null) {
+        // 第一張畫面作為初始基準幀
+        _previousLuminance = currentLuminance;
+        return;
+      }
+
+      if (_previousLuminance!.length == currentLuminance.length) {
         int totalDiff = 0;
         for (var i = 0; i < currentLuminance.length; i++) {
           totalDiff += (currentLuminance[i] - _previousLuminance![i]).abs();
         }
         final avgDiff = totalDiff / currentLuminance.length;
         
+        // 黃金配置：與「基準幀」進行比對
         if (avgDiff < _stabilityThreshold) {
+          // 畫面相對於基準幀是穩定的
           _stableFrameCount++;
           if (_stableFrameCount >= _requiredStableFrames) {
             _triggerAutoCapture();
           }
         } else {
-          _stableFrameCount = 0; // 手部晃動，重置計數
+          // 畫面變動超過門檻 (可能正在翻書或移動)
+          // 刷新基準幀，重新計算計時器
+          _stableFrameCount = 0;
+          _previousLuminance = currentLuminance;
         }
       }
-      _previousLuminance = currentLuminance;
     });
   }
 
@@ -179,7 +193,7 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
         setState(() {
           _state = ReaderState.scanning;
         });
-        _startStabilityDetection();
+        // 移除這邊的 _startStabilityDetection()，避免無限迴圈
       }
     } finally {
       if (mounted) {
