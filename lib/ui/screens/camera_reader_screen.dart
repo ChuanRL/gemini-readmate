@@ -295,9 +295,12 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
       _showErrorDialog(e.toString());
       if (mounted) {
         setState(() {
-          _state = ReaderState.scanning;
+          if (_displayText.isNotEmpty && _displayText != '未辨識到有效文字') {
+            _state = ReaderState.paused; // 保留文字在畫面上
+          } else {
+            _state = ReaderState.scanning; // 沒有文字時回到掃描模式
+          }
         });
-        // 移除這邊的 _startStabilityDetection()，避免無限迴圈
       }
     } finally {
       if (mounted) {

@@ -271,16 +271,13 @@ class GeminiService {
     final url = Uri.parse('$baseUrl/models/$modelName:generateContent?key=$apiKey');
     
     // 依據 2026 建議，TTS 請求絕不可夾帶 image，且必須精準放置 responseModalities
-    // 將 userPrompt 移入 system_instruction，讓專用語音模型直接理解過濾與口音要求
+    // 由於 gemini-3.x-flash-tts 模型不支援 system_instruction，將客製化指令直接 prepend 到本文中
     final userPrompt = StorageService.getPrompt();
     final requestPayload = {
-      "system_instruction": {
-        "parts": [{"text": "使用者客製化要求: $userPrompt"}]
-      },
       "contents": [
         {
           "role": "user",
-          "parts": [{"text": text}]
+          "parts": [{"text": "請遵守以下客製化要求（過濾不宜內容、使用特定口音等）：$userPrompt\n\n要朗讀的文字如下：\n$text"}]
         }
       ],
       "generationConfig": {
