@@ -234,6 +234,8 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
         _addDebugLog('判斷為非書本或無文字，終止流程');
         if (!isBook) {
           _showErrorDialog('這似乎不是一本書，請對準書本重新拍攝！');
+        } else {
+          _showErrorDialog('沒有辨識到有效的文字，或者文字過於靠近邊緣被濾除，請調整角度重新拍攝！');
         }
         setState(() => _isConnecting = false);
         return;

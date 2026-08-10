@@ -18,6 +18,7 @@ class GeminiReadMateApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return MaterialApp(
       title: '小樹懶伴讀',
+      debugShowCheckedModeBanner: false,
       theme: ThemeData(
         colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFFE8D5C4)), // 溫暖柔軟的色調
         useMaterial3: true,

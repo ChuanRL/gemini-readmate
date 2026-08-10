@@ -35,9 +35,10 @@ jobs:
           sed -i 's/minSdk = flutter.minSdkVersion/minSdk = 28/' android/app/build.gradle.kts
           sed -i 's/targetSdk = flutter.targetSdkVersion/targetSdk = 36/' android/app/build.gradle.kts
           
-      - name: Add Camera Permission
+      - name: Add Camera Permission & Update App Label
         run: |
           sed -i 's|<application|<uses-permission android:name="android.permission.CAMERA"/><uses-permission android:name="android.permission.INTERNET"/><uses-permission android:name="android.permission.RECORD_AUDIO"/><application|' android/app/src/main/AndroidManifest.xml
+          sed -i 's|android:label="gemini_readmate"|android:label="小樹懶伴讀"|' android/app/src/main/AndroidManifest.xml
           
       - name: Patch Keystore in build.gradle.kts
         run: |
@@ -48,7 +49,7 @@ jobs:
           # Insert signingConfigs before buildTypes
           block = """
               signingConfigs {
-                  getByName("debug") {
+                  create("release") {
                       storeFile = file("../../debug.keystore")
                       storePassword = "android"
                       keyAlias = "androiddebugkey"
@@ -57,6 +58,7 @@ jobs:
               }
           """
           content = content.replace("buildTypes {", block + "\n    buildTypes {")
+          content = content.replace('signingConfig = signingConfigs.getByName("debug")', 'signingConfig = signingConfigs.getByName("release")')
           
           with open("android/app/build.gradle.kts", "w") as f:
               f.write(content)
@@ -67,13 +69,13 @@ jobs:
         run: flutter pub get
 
       - name: Build APK
-        run: flutter build apk --debug
+        run: flutter build apk --release
         
       - name: Rename APK
-        run: mv build/app/outputs/flutter-apk/app-debug.apk build/app/outputs/flutter-apk/GeminiReadMate-v0.3.10.apk
+        run: mv build/app/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/GeminiReadMate-v0.4.0.apk
         
       - name: Upload APK
         uses: actions/upload-artifact@v7
         with:
           name: GeminiReadMate-APK
-          path: build/app/outputs/flutter-apk/GeminiReadMate-v0.3.10.apk
+          path: build/app/outputs/flutter-apk/GeminiReadMate-v0.4.0.apk

@@ -110,13 +110,17 @@ class GeminiService {
                         "enum": ["LEFT", "RIGHT", "CENTER"],
                         "description": "標記此句文字位於左頁或右頁，用於 C 狀態的 TTS 停頓"
                       },
+                      "is_residual": {
+                        "type": "BOOLEAN",
+                        "description": "TRUE如果這是因為拍攝邊界而裁切不完整的隔壁頁面殘字，FALSE如果是主要目標閱讀頁面的完整段落"
+                      },
                       "box_2d": {
                         "type": "ARRAY",
                         "items": { "type": "INTEGER" },
                         "description": "邊界框 [y_min, x_min, y_max, x_max]，範圍 0-1000"
                       }
                     },
-                    "required": ["text", "page_side", "box_2d"]
+                    "required": ["text", "page_side", "is_residual", "box_2d"]
                   }
                 }
               },
@@ -142,15 +146,21 @@ class GeminiService {
               List lines = jsonResp['extracted_lines'] ?? [];
               List<String> leftPageText = [];
               List<String> rightPageText = [];
-              int marginThreshold = 30; // 邊緣 3% 物理封殺
+              // 為了包容書本天然弧度，將絕對物理裁切放寬至 1%，並同時仰賴 Gemini 的 is_residual 語意判斷
+              int marginThreshold = 10; 
 
               for (var line in lines) {
                 List<dynamic> box = line['box_2d'];
-                // 只要 x_min < 30 或 x_max > 970 或 y_min < 30 或 y_max > 970 就捨棄！
-                if (box[1] < marginThreshold || box[3] > (1000 - marginThreshold) || 
+                bool isResidual = line['is_residual'] ?? false;
+                
+                // 1. 若被 Gemini 判定為隔壁頁殘字，直接捨棄
+                // 2. 若超出極限物理邊界 (1%)，也捨棄，避免不可預期的極端邊緣字
+                if (isResidual || 
+                    box[1] < marginThreshold || box[3] > (1000 - marginThreshold) || 
                     box[0] < marginThreshold || box[2] > (1000 - marginThreshold)) {
                   continue;
                 }
+                
                 if (line['page_side'] == 'LEFT') {
                   leftPageText.add(line['text']);
                 } else {
