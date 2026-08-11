@@ -20,8 +20,8 @@ class GeminiService {
     return custom.isNotEmpty ? custom : _defaultBaseUrl;
   }
 
-  /// 動態查詢最新可用的 Flash 模型 (排除 live, tts, omni 限制，找出純 flash 最高版本供 OCR 使用)
-  static Future<String> _discoverFlashModel(String apiKey) async {
+  /// 動態查詢最新可用的 Flash 模型
+  static Future<String> _discoverFlashModel(String apiKey, {void Function(String)? onLog}) async {
     if (_cachedModel != null) return _cachedModel!;
 
     try {
@@ -30,7 +30,7 @@ class GeminiService {
       final resp = await dio.get('$baseUrl/models', queryParameters: {'key': apiKey});
       final models = (resp.data['models'] as List<dynamic>?) ?? [];
 
-      final bestModel = ModelSelectorService.selectBestModel(models, isOcr: true);
+      final bestModel = ModelSelectorService.selectBestModel(models, isOcr: true, onLog: onLog);
       _cachedModel = bestModel;
       return bestModel;
     } on DioException catch (e) {
@@ -43,7 +43,7 @@ class GeminiService {
   static String? _cachedTtsModel;
   
   /// 動態查詢最新的 TTS 模型
-  static Future<String> _discoverTTSModel(String apiKey) async {
+  static Future<String> _discoverTTSModel(String apiKey, {void Function(String)? onLog}) async {
     if (_cachedTtsModel != null) return _cachedTtsModel!;
 
     try {
@@ -52,11 +52,11 @@ class GeminiService {
       final resp = await dio.get('$baseUrl/models', queryParameters: {'key': apiKey});
       final models = (resp.data['models'] as List<dynamic>?) ?? [];
 
-      final bestModel = ModelSelectorService.selectBestModel(models, isOcr: false);
+      final bestModel = ModelSelectorService.selectBestModel(models, isOcr: false, onLog: onLog);
       _cachedTtsModel = bestModel;
       return bestModel;
     } catch (e) {
-      return await _discoverFlashModel(apiKey);
+      return await _discoverFlashModel(apiKey, onLog: onLog);
     }
   }
 
@@ -64,21 +64,24 @@ class GeminiService {
   static Future<Map<String, dynamic>> extractTextFromImage({
     required String apiKey,
     required String base64Jpeg,
+    void Function(String)? onLog,
   }) async {
-    final modelName = await _discoverFlashModel(apiKey);
+    final modelName = await _discoverFlashModel(apiKey, onLog: onLog);
     final baseUrl = _getBaseUrl();
     final url = Uri.parse('$baseUrl/models/$modelName:generateContent?key=$apiKey');
     _cancelToken = CancelToken();
     final dio = Dio();
     
-    // 依據 2026 最優化 System Instruction (嚴禁幻覺與支援全方位排版)
-    final systemInstruction = "你是一位極度嚴格的視覺 OCR 專家。\n"
-        "【最高指導原則】：你只能「一字不漏地擷取」圖片上實際印製的文字！\n"
-        "1. 嚴禁看圖說故事、嚴禁自己編造情節、嚴禁改寫或潤飾句子！就算圖片有插畫，請完全忽略插畫內容。\n"
-        "2. 本軟體服務於各國兒童。不論文字是直排、橫排、從左到右(如英文)、從右到左(如阿文)、或是書本被小孩子轉來轉去導致傾斜(如 43 度、90 度等)，你都必須具備強大的空間幾何還原能力，自動判斷該語言正確的邏輯閱讀順序，並精準還原正文順序。\n"
-        "3. 請將畫面切分為不同的『獨立文字區塊』（可能是完整的一頁、一個專欄、或一個獨立段落）。若畫面包含跨頁，請嚴格拆分為左右不同的區塊。\n"
-        "4. 請將『頁碼、章節標題、書名』等非故事正文的附屬文字，隔離到 metadata_text 欄位，嚴禁混入 story_lines 之中。\n"
-        "5. 針對『該區塊』，精準判定 is_cut_off：只要該區塊的文字被相機畫面邊緣切斷、或句意未完就被截斷，必須設為 true。";
+    final userPrompt = StorageService.getPrompt();
+    final systemInstruction = '''
+You are an expert document analyst and reading assistant.
+1. Extract ONLY the text present in the image. Do not summarize, interpret, or add commentary.
+2. No Hallucination: Do not guess, complete, or fix any words from illustrations.
+3. Layout Understanding: Extract text in logical reading order. If a sentence is cut across pages or columns, automatically concatenate it into a single logical sentence in your output.
+4. If there is no text at all, say exactly: "沒有找到文字喔"
+
+Additional user instructions: $userPrompt
+''';
 
     try {
       final response = await dio.post(
@@ -108,57 +111,29 @@ class GeminiService {
             "responseMimeType": "application/json",
             "responseSchema": {
               "type": "ARRAY",
-              "description": "回傳陣列中，每一個 Object 代表畫面上的一個『獨立文字區塊』(可能是完整的一頁、一個專欄、或一個獨立段落)。",
               "items": {
                 "type": "OBJECT",
                 "properties": {
                   "block_type": {
                     "type": "STRING",
-                    "enum": ["FULL_PAGE", "PARAGRAPH", "COLUMN", "TITLE"],
-                    "description": "區塊類型。若偵測到獨立一行且特別粗大的字體為標題，請標記為 TITLE。"
-                  },
-                  "is_cut_off": {
-                    "type": "BOOLEAN",
-                    "description": "該文字區塊的句子是否不完整？(例如被畫面邊緣切斷、或因為跨頁而導致句子中斷)"
+                    "enum": ["FULL_PAGE", "PARAGRAPH", "COLUMN", "TITLE"]
                   },
                   "metadata_text": {
-                    "type": "STRING",
-                    "description": "頁碼、書名等不屬於故事正文的附屬文字。嚴禁混入 story_lines！"
+                    "type": "STRING"
                   },
                   "story_lines": {
                     "type": "ARRAY",
-                    "items": { "type": "STRING" },
-                    "description": "純淨的故事正文(或標題文字)。依照語系正確閱讀順序排列。"
+                    "items": { "type": "STRING" }
                   }
                 },
-                "required": ["block_type", "is_cut_off", "story_lines"]
+                "required": ["block_type", "story_lines"]
               }
             }
           }
         }),
       );
 
-      final candidates = response.data['candidates'] as List<dynamic>?;
-      if (candidates == null || candidates.isEmpty) {
-        throw Exception('API 回傳格式錯誤 (candidates 為空)');
-      }
-
-      final content = candidates[0]['content'];
-      if (content == null) {
-        throw Exception('API 回傳格式錯誤 (content 為空)');
-      }
-
-      final parts = content['parts'] as List<dynamic>?;
-      if (parts == null || parts.isEmpty) {
-        throw Exception('API 回傳格式錯誤 (parts 為空)');
-      }
-
-      final text = parts[0]['text'] as String?;
-      if (text == null || text.isEmpty) {
-        throw Exception('無法解析圖片中的文字');
-      }
-
-      // 解析 JSON 陣列
+      final text = response.data['candidates'][0]['content']['parts'][0]['text'];
       final List<dynamic> blocks = jsonDecode(text);
       
       if (blocks.isEmpty) {
@@ -167,13 +142,6 @@ class GeminiService {
 
       List<Map<String, dynamic>> finalBlocks = [];
       for (var block in blocks) {
-        // Dart 端無腦過濾邏輯：只要 is_cut_off 為 true，整塊丟棄
-        if (block['is_cut_off'] == true) {
-          print('[GeminiService] 區塊被切斷，已捨棄 (類型: ${block['block_type']})');
-          continue;
-        }
-
-        // 只提取純淨的故事正文，忽略 metadata_text(頁碼等)
         final lines = block['story_lines'] as List<dynamic>?;
         if (lines != null && lines.isNotEmpty) {
           finalBlocks.add({
@@ -185,37 +153,32 @@ class GeminiService {
 
       return {
         'isBook': true,
-        'blocks': finalBlocks, // 回傳保留 metadata 的陣列
+        'blocks': finalBlocks,
       };
 
     } on DioException catch (e) {
       if (CancelToken.isCancel(e)) {
         throw Exception('請求已取消');
       }
-      String errMsg = '網路請求錯誤: ${e.message}';
-      if (e.response != null) {
-        errMsg += '\n伺服器回應內容: ${e.response!.data}';
-      }
-      throw Exception(errMsg);
+      throw Exception('網路請求錯誤: ${e.message}');
     } catch (e) {
       throw Exception('與 Gemini 通訊失敗: $e');
     }
   }
 
-  /// 階段二：TTS 語音生成 (極致嚴謹的 HTTP 請求封裝)
+  /// 階段二：TTS 語音生成
   static Future<void> generateAudioFromText({
     required String apiKey,
     required String text,
     required void Function(Uint8List audioBytes, String mimeType) onAudioReceived,
+    void Function(String)? onLog,
   }) async {
     if (text.isEmpty || text == '沒有找到文字喔') return;
 
-    final modelName = await _discoverTTSModel(apiKey);
+    final modelName = await _discoverTTSModel(apiKey, onLog: onLog);
     final baseUrl = _getBaseUrl();
     final url = Uri.parse('$baseUrl/models/$modelName:generateContent?key=$apiKey');
     
-    // 依據 2026 建議，TTS 請求絕不可夾帶 image，且必須精準放置 responseModalities
-    // 由於 gemini-3.x-flash-tts 模型不支援 system_instruction，將客製化指令直接 prepend 到本文中
     final userPrompt = StorageService.getPrompt();
     final requestPayload = {
       "contents": [

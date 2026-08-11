@@ -248,6 +248,11 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
       final extractedData = await GeminiService.extractTextFromImage(
         apiKey: apiKey,
         base64Jpeg: base64Jpeg,
+        onLog: (msg) {
+          if (mounted) {
+            _addDebugLog(msg);
+          }
+        },
       );
       
       stopwatch.stop();
@@ -372,6 +377,11 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
             await GeminiService.generateAudioFromText(
               apiKey: apiKey,
               text: chunk.text,
+              onLog: (msg) {
+                if (mounted) {
+                  _addDebugLog(msg);
+                }
+              },
               onAudioReceived: (Uint8List audioBytes, String mimeType) async {
                 final tempDir = await getTemporaryDirectory();
                 File file;

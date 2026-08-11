@@ -65,7 +65,7 @@ class ModelSelectorService {
 
   /// 執行模型篩選並回傳最佳 Endpoint Name
   /// [modelsList] 為 API GET /v1beta/models 回傳的 JSON Array
-  static String selectBestModel(List<dynamic> modelsList, {required bool isOcr}) {
+  static String selectBestModel(List<dynamic> modelsList, {required bool isOcr, void Function(String)? onLog}) {
     Map<String, double> scoredModels = {};
 
     for (var model in modelsList) {
@@ -84,12 +84,22 @@ class ModelSelectorService {
       var sortedKeys = scoredModels.keys.toList()
         ..sort((a, b) => scoredModels[b]!.compareTo(scoredModels[a]!));
       
-      print("🚀 [Model Selection] Task: ${isOcr ? 'OCR' : 'TTS'} | Selected: ${sortedKeys.first} | Score: ${scoredModels[sortedKeys.first]}");
+      final msg = "🚀 [Model Selection] Task: ${isOcr ? 'OCR' : 'TTS'} | Selected: ${sortedKeys.first} | Score: ${scoredModels[sortedKeys.first]}";
+      if (onLog != null) {
+        onLog(msg);
+      } else {
+        print(msg);
+      }
       return sortedKeys.first;
     }
 
     // 終極保險底線 (Fallback)
-    print("⚠️ [Model Selection] 演算法未命中，啟用 Fallback 端點");
+    final msg = "⚠️ [Model Selection] 演算法未命中，啟用 Fallback 端點";
+    if (onLog != null) {
+      onLog(msg);
+    } else {
+      print(msg);
+    }
     return 'gemini-3.6-flash'; 
   }
 }
