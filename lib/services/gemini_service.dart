@@ -20,12 +20,91 @@ class GeminiService {
     return custom.isNotEmpty ? custom : _defaultBaseUrl;
   }
 
+  /// 建立掛載了 Deep Interceptor 的 Dio 實例
+  static Dio _createDio({void Function(String)? onLog}) {
+    final dio = Dio();
+    dio.interceptors.add(
+      InterceptorsWrapper(
+        onRequest: (options, handler) {
+          if (options.path.contains(':generateContent') && onLog != null) {
+            // [REQ_PAYLOAD] & [SYS_CONFIG]
+            try {
+              final data = options.data as Map<String, dynamic>;
+              
+              // 擷取 SYS_CONFIG
+              final config = data['generationConfig'] as Map<String, dynamic>?;
+              final modalities = config?['responseModalities'] ?? 'None';
+              final hasSchema = config?['responseSchema'] != null;
+              onLog('🛠️ [SYS_CONFIG] Modalities: $modalities | Schema: ${hasSchema ? "Yes" : "None"}');
+
+              // 擷取 REQ_PAYLOAD
+              final contents = data['contents'] as List<dynamic>?;
+              if (contents != null && contents.isNotEmpty) {
+                final parts = contents[0]['parts'] as List<dynamic>?;
+                if (parts != null && parts.isNotEmpty) {
+                  // 嘗試尋找 text part
+                  final textPart = parts.firstWhere((p) => p['text'] != null, orElse: () => null);
+                  if (textPart != null) {
+                    final text = textPart['text'].toString().replaceAll('\n', ' ');
+                    final truncated = text.length > 50 ? '${text.substring(0, 50)}...' : text;
+                    onLog('📦 [REQ_PAYLOAD] Text: "$truncated"');
+                  }
+                }
+              }
+            } catch (e) {
+              // Ignore payload parsing errors in interceptor
+            }
+          }
+          return handler.next(options);
+        },
+        onResponse: (response, handler) {
+          if (response.requestOptions.path.contains(':generateContent') && onLog != null) {
+            try {
+              final data = response.data as Map<String, dynamic>;
+              
+              // [META_USAGE]
+              final usage = data['usageMetadata'] as Map<String, dynamic>?;
+              if (usage != null) {
+                onLog('📊 [META_USAGE] HTTP 200 | InputTokens: ${usage["promptTokenCount"]}, OutputTokens: ${usage["candidatesTokenCount"]}');
+              } else {
+                onLog('📊 [META_USAGE] HTTP 200 | No Usage Metadata');
+              }
+
+              // [FINISH_REASON]
+              final candidates = data['candidates'] as List<dynamic>?;
+              if (candidates != null && candidates.isNotEmpty) {
+                final reason = candidates[0]['finishReason'] ?? 'UNKNOWN';
+                onLog('🛑 [FINISH_REASON] $reason');
+              }
+            } catch (e) {
+              // Ignore response parsing errors
+            }
+          }
+          return handler.next(response);
+        },
+        onError: (DioException e, handler) {
+          if (e.requestOptions.path.contains(':generateContent') && onLog != null) {
+            final statusCode = e.response?.statusCode;
+            if (statusCode == 429) {
+              final errorBody = e.response?.data?.toString() ?? 'No Response Body';
+              onLog('🚨 [META_USAGE] HTTP 429 Quota Exceeded! Body: $errorBody');
+            } else {
+              onLog('🚨 [META_USAGE] HTTP $statusCode Error! ${e.message}');
+            }
+          }
+          return handler.next(e);
+        },
+      ),
+    );
+    return dio;
+  }
+
   /// 動態查詢最新可用的 Flash 模型
   static Future<String> _discoverFlashModel(String apiKey, {void Function(String)? onLog}) async {
     if (_cachedModel != null) return _cachedModel!;
 
     try {
-      final dio = Dio();
+      final dio = _createDio(onLog: onLog);
       final baseUrl = _getBaseUrl();
       final resp = await dio.get('$baseUrl/models', queryParameters: {'key': apiKey});
       final models = (resp.data['models'] as List<dynamic>?) ?? [];
@@ -47,7 +126,7 @@ class GeminiService {
     if (_cachedTtsModel != null) return _cachedTtsModel!;
 
     try {
-      final dio = Dio();
+      final dio = _createDio(onLog: onLog);
       final baseUrl = _getBaseUrl();
       final resp = await dio.get('$baseUrl/models', queryParameters: {'key': apiKey});
       final models = (resp.data['models'] as List<dynamic>?) ?? [];
@@ -70,15 +149,14 @@ class GeminiService {
     final baseUrl = _getBaseUrl();
     final url = Uri.parse('$baseUrl/models/$modelName:generateContent?key=$apiKey');
     _cancelToken = CancelToken();
-    final dio = Dio();
+    final dio = _createDio(onLog: onLog);
     
     final userPrompt = StorageService.getPrompt();
     final systemInstruction = '''
 You are an expert document analyst and reading assistant.
 1. Extract ONLY the text present in the image. Do not summarize, interpret, or add commentary.
 2. No Hallucination: Do not guess, complete, or fix any words from illustrations.
-3. Layout Understanding: Extract text in logical reading order. If a sentence is cut across pages or columns, automatically concatenate it into a single logical sentence in your output.
-4. If there is no text at all, say exactly: "沒有找到文字喔"
+3. If there is no text at all, say exactly: "沒有找到文字喔"
 
 Additional user instructions: $userPrompt
 ''';
@@ -87,11 +165,7 @@ Additional user instructions: $userPrompt
       final response = await dio.post(
         url.toString(),
         cancelToken: _cancelToken,
-        options: Options(headers: {'Content-Type': 'application/json'}),
-        data: jsonEncode({
-          "system_instruction": {
-            "parts": [{"text": systemInstruction}]
-          },
+        data: {
           "contents": [
             {
               "role": "user",
@@ -110,47 +184,88 @@ Additional user instructions: $userPrompt
             "temperature": 0.1,
             "responseMimeType": "application/json",
             "responseSchema": {
-              "type": "ARRAY",
-              "items": {
-                "type": "OBJECT",
-                "properties": {
-                  "block_type": {
-                    "type": "STRING",
-                    "enum": ["FULL_PAGE", "PARAGRAPH", "COLUMN", "TITLE"]
-                  },
-                  "metadata_text": {
-                    "type": "STRING"
-                  },
-                  "story_lines": {
-                    "type": "ARRAY",
-                    "items": { "type": "STRING" }
-                  }
+              "type": "OBJECT",
+              "properties": {
+                "illustration_description_ignore": {
+                  "type": "STRING",
+                  "description": "【廢棄欄位】請簡短描述插圖內容。此欄位僅用於吸收視覺干擾，App 不會採用。"
                 },
-                "required": ["block_type", "story_lines"]
-              }
+                "extracted_pages": {
+                  "type": "ARRAY",
+                  "items": {
+                    "type": "OBJECT",
+                    "properties": {
+                      "page_side": {
+                        "type": "STRING",
+                        "enum": ["LEFT_PAGE", "RIGHT_PAGE"],
+                        "description": "區分此頁面在書脊的左側或右側"
+                      },
+                      "is_truncated": {
+                        "type": "BOOLEAN",
+                        "description": "【邊界判定】：請觀察此頁，是否有任何文字的頭尾被畫面邊界切斷？如果有殘缺字，請設為 true。"
+                      },
+                      "text_blocks": {
+                        "type": "ARRAY",
+                        "items": {
+                          "type": "OBJECT",
+                          "properties": {
+                            "block_type": { 
+                              "type": "STRING", 
+                              "enum": ["TITLE", "STORY_TEXT", "PAGE_NUMBER"] 
+                            },
+                            "text": { 
+                              "type": "STRING", 
+                              "description": "依照正確語系方向一字不漏擷取，嚴禁發揮或擴寫。" 
+                            }
+                          },
+                          "required": ["block_type", "text"]
+                        }
+                      }
+                    },
+                    "required": ["page_side", "is_truncated", "text_blocks"]
+                  }
+                }
+              },
+              "required": ["illustration_description_ignore", "extracted_pages"]
             }
+          },
+          "systemInstruction": {
+            "parts": [
+              {"text": systemInstruction}
+            ]
           }
-        }),
+        }
       );
 
-      final text = response.data['candidates'][0]['content']['parts'][0]['text'];
-      final List<dynamic> blocks = jsonDecode(text);
+      final data = response.data as Map<String, dynamic>;
+      final text = data['candidates'][0]['content']['parts'][0]['text'];
+      final Map<String, dynamic> result = jsonDecode(text);
       
-      if (blocks.isEmpty) {
+      final pages = result['extracted_pages'] as List<dynamic>? ?? [];
+      
+      if (pages.isEmpty) {
         return {'isBook': false, 'text': ''};
       }
 
       List<Map<String, dynamic>> finalBlocks = [];
-      for (var block in blocks) {
-        final lines = block['story_lines'] as List<dynamic>?;
-        if (lines != null && lines.isNotEmpty) {
-          finalBlocks.add({
-            'text': lines.join(""),
-            'isTitle': block['block_type'] == 'TITLE'
-          });
+      for (var page in pages) {
+        if (page['is_truncated'] == true) {
+          onLog?.call('✂️ [OCR] 捨棄殘缺頁面: ${page["page_side"]}');
+          continue;
+        }
+
+        final blocks = page['text_blocks'] as List<dynamic>? ?? [];
+        for (var block in blocks) {
+          final blockText = block['text']?.toString() ?? '';
+          if (blockText.isNotEmpty) {
+            finalBlocks.add({
+              'text': blockText,
+              'isTitle': block['block_type'] == 'TITLE'
+            });
+          }
         }
       }
-
+      
       return {
         'isBook': true,
         'blocks': finalBlocks,
@@ -170,6 +285,7 @@ Additional user instructions: $userPrompt
   static Future<void> generateAudioFromText({
     required String apiKey,
     required String text,
+    required bool isFirstChunk,
     required void Function(Uint8List audioBytes, String mimeType) onAudioReceived,
     void Function(String)? onLog,
   }) async {
@@ -179,55 +295,66 @@ Additional user instructions: $userPrompt
     final baseUrl = _getBaseUrl();
     final url = Uri.parse('$baseUrl/models/$modelName:generateContent?key=$apiKey');
     
-    final userPrompt = StorageService.getPrompt();
+    final dio = _createDio(onLog: onLog);
+    final userCustomPrompt = StorageService.getPrompt().trim();
+
+    String styleSection = userCustomPrompt.isNotEmpty
+        ? "【使用者自訂設定】(請嚴格套用此風格與語氣)：\n$userCustomPrompt"
+        : "【使用者自訂設定】：\n(無特定設定，請直接朗讀原文)";
+
+    String dynamicPrompt = "";
+    if (isFirstChunk) {
+      dynamicPrompt = """
+請根據以下【使用者自訂設定】的風格，開始朗讀【朗讀內容】。
+
+$styleSection
+
+【朗讀內容】：
+$text
+""";
+    } else {
+      dynamicPrompt = """
+請繼續使用【使用者自訂設定】的風格，接續朗讀【朗讀內容】。
+【強制警告】：這是接續段落，請直接朗讀本文，絕對禁止重複任何開場白或問候語。
+
+$styleSection
+
+【朗讀內容】：
+$text
+""";
+    }
+
     final requestPayload = {
       "contents": [
         {
           "role": "user",
-          "parts": [{"text": "請遵守以下客製化要求（過濾不宜內容、使用特定口音等）：$userPrompt\n\n要朗讀的文字如下：\n$text"}]
+          "parts": [{"text": dynamicPrompt}]
         }
       ],
       "generationConfig": {
         "responseModalities": ["AUDIO"],
-        "speechConfig": {
-          "voiceConfig": {
-            "prebuiltVoiceConfig": {
-              "voiceName": "Aoede" 
-            }
-          }
-        }
       }
     };
 
     try {
-      print("[GeminiService] 🚀 發送 Gemini TTS 請求: $url");
-      final response = await http.post(
-        url,
-        headers: {"Content-Type": "application/json"},
-        body: jsonEncode(requestPayload),
+      final response = await dio.post(
+        url.toString(),
+        data: requestPayload,
       );
 
-      print("[GeminiService] 📥 收到 Gemini API 回應 (HTTP ${response.statusCode})");
-      
-      if (response.statusCode != 200) {
-        throw Exception("HTTP 錯誤 ${response.statusCode}: ${response.body}");
+      final data = response.data as Map<String, dynamic>;
+      final candidates = data['candidates'] as List<dynamic>?;
+      if (candidates == null || candidates.isEmpty) {
+        throw Exception('API 回傳格式錯誤 (candidates 為空)');
       }
 
-      final jsonResponse = jsonDecode(response.body);
-      
-      if (jsonResponse['candidates'] == null || jsonResponse['candidates'].isEmpty) {
-        throw Exception("異常: 回傳的 candidates 為空。原始 JSON: ${response.body}");
+      final content = candidates[0]['content'];
+      if (content == null) {
+        throw Exception('API 回傳格式錯誤 (content 為空)');
       }
 
-      final parts = jsonResponse['candidates'][0]['content']['parts'];
+      final parts = content['parts'] as List<dynamic>?;
       if (parts == null || parts.isEmpty) {
-        throw Exception("異常: 回傳的 parts 為空。原始 JSON: ${response.body}");
-      }
-
-      final part = parts[0];
-
-      if (part.containsKey('text')) {
-        print("[GeminiService] ❌ 模型拒絕生成語音 (靜默降級)！回傳文字: ${part['text']}");
         throw Exception("Gemini 拒絕生成語音，回傳文字: ${part['text']}");
       }
 

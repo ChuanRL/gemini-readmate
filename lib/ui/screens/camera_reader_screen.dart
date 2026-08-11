@@ -377,6 +377,7 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
             await GeminiService.generateAudioFromText(
               apiKey: apiKey,
               text: chunk.text,
+              isFirstChunk: i == 0,
               onLog: (msg) {
                 if (mounted) {
                   _addDebugLog(msg);
