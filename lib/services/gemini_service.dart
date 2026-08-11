@@ -184,49 +184,9 @@ Additional user instructions: $userPrompt
             "temperature": 0.1,
             "responseMimeType": "application/json",
             "responseSchema": {
-              "type": "OBJECT",
-              "properties": {
-                "illustration_description_ignore": {
-                  "type": "STRING",
-                  "description": "【廢棄欄位】請簡短描述插圖內容。此欄位僅用於吸收視覺干擾，App 不會採用。"
-                },
-                "extracted_pages": {
-                  "type": "ARRAY",
-                  "items": {
-                    "type": "OBJECT",
-                    "properties": {
-                      "page_side": {
-                        "type": "STRING",
-                        "enum": ["LEFT_PAGE", "RIGHT_PAGE"],
-                        "description": "區分此頁面在書脊的左側或右側"
-                      },
-                      "is_truncated": {
-                        "type": "BOOLEAN",
-                        "description": "【邊界判定】：請觀察此頁，是否有任何文字的頭尾被畫面邊界切斷？如果有殘缺字，請設為 true。"
-                      },
-                      "text_blocks": {
-                        "type": "ARRAY",
-                        "items": {
-                          "type": "OBJECT",
-                          "properties": {
-                            "block_type": { 
-                              "type": "STRING", 
-                              "enum": ["TITLE", "STORY_TEXT", "PAGE_NUMBER"] 
-                            },
-                            "text": { 
-                              "type": "STRING", 
-                              "description": "依照正確語系方向一字不漏擷取，嚴禁發揮或擴寫。" 
-                            }
-                          },
-                          "required": ["block_type", "text"]
-                        }
-                      }
-                    },
-                    "required": ["page_side", "is_truncated", "text_blocks"]
-                  }
-                }
-              },
-              "required": ["illustration_description_ignore", "extracted_pages"]
+              "type": "ARRAY",
+              "items": { "type": "STRING" },
+              "description": "請精準擷取圖片中的文字。請根據圖片原生的排版語境與語言，自動判斷正確的閱讀順序。絕對不可翻譯（維持原文語言），不可看圖說故事，不可續寫。將每一個邏輯段落或句子作為陣列中的一個字串回傳。"
             }
           },
           "systemInstruction": {
@@ -239,30 +199,20 @@ Additional user instructions: $userPrompt
 
       final data = response.data as Map<String, dynamic>;
       final text = data['candidates'][0]['content']['parts'][0]['text'];
-      final Map<String, dynamic> result = jsonDecode(text);
+      final List<dynamic> result = jsonDecode(text);
       
-      final pages = result['extracted_pages'] as List<dynamic>? ?? [];
-      
-      if (pages.isEmpty) {
+      if (result.isEmpty) {
         return {'isBook': false, 'text': ''};
       }
 
       List<Map<String, dynamic>> finalBlocks = [];
-      for (var page in pages) {
-        if (page['is_truncated'] == true) {
-          onLog?.call('✂️ [OCR] 捨棄殘缺頁面: ${page["page_side"]}');
-          continue;
-        }
-
-        final blocks = page['text_blocks'] as List<dynamic>? ?? [];
-        for (var block in blocks) {
-          final blockText = block['text']?.toString() ?? '';
-          if (blockText.isNotEmpty) {
-            finalBlocks.add({
-              'text': blockText,
-              'isTitle': block['block_type'] == 'TITLE'
-            });
-          }
+      for (var blockString in result) {
+        final blockText = blockString?.toString().trim() ?? '';
+        if (blockText.isNotEmpty) {
+          finalBlocks.add({
+            'text': blockText,
+            'isTitle': false // 簡化邏輯，不再依賴模型判斷標題
+          });
         }
       }
       
@@ -285,7 +235,6 @@ Additional user instructions: $userPrompt
   static Future<void> generateAudioFromText({
     required String apiKey,
     required String text,
-    required bool isFirstChunk,
     required void Function(Uint8List audioBytes, String mimeType) onAudioReceived,
     void Function(String)? onLog,
   }) async {
@@ -298,31 +247,7 @@ Additional user instructions: $userPrompt
     final dio = _createDio(onLog: onLog);
     final userCustomPrompt = StorageService.getPrompt().trim();
 
-    String styleSection = userCustomPrompt.isNotEmpty
-        ? "【使用者自訂設定】(請嚴格套用此風格與語氣)：\n$userCustomPrompt"
-        : "【使用者自訂設定】：\n(無特定設定，請直接朗讀原文)";
-
-    String dynamicPrompt = "";
-    if (isFirstChunk) {
-      dynamicPrompt = """
-請根據以下【使用者自訂設定】的風格，開始朗讀【朗讀內容】。
-
-$styleSection
-
-【朗讀內容】：
-$text
-""";
-    } else {
-      dynamicPrompt = """
-請繼續使用【使用者自訂設定】的風格，接續朗讀【朗讀內容】。
-【強制警告】：這是接續段落，請直接朗讀本文，絕對禁止重複任何開場白或問候語。
-
-$styleSection
-
-【朗讀內容】：
-$text
-""";
-    }
+    final dynamicPrompt = "請遵守以下客製化要求：\n$userCustomPrompt\n\n要朗讀的文字如下（請直接以原文語言朗讀，絕對禁止翻譯）：\n$text";
 
     final requestPayload = {
       "contents": [
