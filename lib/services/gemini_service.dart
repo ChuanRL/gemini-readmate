@@ -355,19 +355,27 @@ $text
 
       final parts = content['parts'] as List<dynamic>?;
       if (parts == null || parts.isEmpty) {
-        throw Exception("Gemini 拒絕生成語音，回傳文字: ${part['text']}");
+        throw Exception('API 回傳格式錯誤 (parts 為空)');
       }
 
-      if (!part.containsKey('inlineData') || !part['inlineData'].containsKey('data')) {
-        throw Exception("資料結構錯誤: 沒有 inlineData。");
+      // 找出 AUDIO 類型的資料
+      for (var part in parts) {
+        if (part['inlineData'] != null && part['inlineData']['data'] != null) {
+          final mimeType = part['inlineData']['mimeType'] as String;
+          final base64Data = part['inlineData']['data'] as String;
+          final audioBytes = base64Decode(base64Data);
+          onAudioReceived(audioBytes, mimeType);
+          return;
+        }
       }
 
-      final mime = part['inlineData']['mimeType'] as String;
-      final String base64Audio = part['inlineData']['data'];
-      final audioBytes = base64Decode(base64Audio);
-      
-      onAudioReceived(audioBytes, mime);
+      // 如果找不到 AUDIO，可能被模型降級為純文字
+      final textPart = parts.firstWhere((p) => p['text'] != null, orElse: () => null);
+      if (textPart != null) {
+        throw Exception("Gemini 拒絕生成語音，回傳文字: ${textPart['text']}");
+      }
 
+      throw Exception('回應中找不到音訊資料');
     } catch (e) {
       throw Exception('語音生成發生錯誤: $e');
     }
