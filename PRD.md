@@ -27,10 +27,14 @@
 *   **錯誤防護機制**：一旦發生 API 錯誤彈出視窗，必須立刻停止自動偵測，直到使用者手動點擊「確定」關閉視窗後才恢復，防止無限錯誤與拍攝迴圈。
 *   **效能優化**：相機影格處理（ImageStream）僅抽樣少量特徵點，降低 CPU 負載。
 
-### 2.3 Gemini API 模型選擇與結構化 Prompt 架構
-*   **最佳模型策略：鎖定 `Gemini Flash` 系列**
-    *   *動態調用機制*：每次 App 啟動時呼叫 `/models` 端點讀取可用模型，**強制排除 `omni` (無免費額度)、`live`、`tts`**，並過濾出純 `Flash` 系列中版本號最高最新的端點。如果找不到，直接拋出錯誤，**絕不寫死保底模型**。
-    *   *語音架構 (禁用原生 TTS)*：本專案嚴格**禁用手機自帶的原生 TTS**，一律由 Gemini 生成自然語音。由於標準 Flash 模型的 REST API 在輸入為多模態（包含圖片）時，往往不支援直接輸出音訊，因此必須採用**兩階段分離架構**。
+### 2.3 Gemini API 模型選擇與動態啟發式評分 (Dynamic Heuristic Scoring)
+*   **動態調用機制 (v0.5.4 架構)**：由於 Google API 迭代快速且充滿不同用途的模型，App 在啟動時會透過 `ModelSelectorService` 對可用模型清單進行**動態啟發式評分**：
+    1.  **黑名單過濾 (Blacklist Filter)**：絕對剔除包含 `image`, `lite`, `8b`, `nano` 等會造成 429 錯誤或幻覺 (降智) 的模型。
+    2.  **版本主導權重 (Version Dominance)**：自動解析大版本號（如 3.6 -> 360 分），確保新版發布時自動上位。
+    3.  **防破產與全模態加權 (Free-Tier Protection)**：
+        *   **OCR**：重罰 `pro` (-500分) 以防榨乾配額；重賞 `flash` (+100分) 取其高性價比。
+        *   **TTS**：重罰 `pro` (-500分)；重賞 `flash` (+100分)；微幅獎勵 `tts` 但不允許逆襲高版本 Flash。
+    *   *目標*：此演算法能確保 2026 年甚至未來，系統都能極度精準地選出 `gemini-3.6-flash` (或其後繼全模態版本)，從源頭杜絕「因算力不足導致看圖說故事幻覺」以及「錯用語音模型導致 45 秒延遲」的致命問題。
 *   **兩階段 API 處理與雙 Prompt 注入機制**：
     1.  **階段一 (視覺 OCR - 萃取與除錯)**：將相機畫面送入 Gemini 進行辨識。
         *   *後台固定 Prompt*：「You are a reading assistant. Extract and read ONLY the complete text from the PRIMARY full page. IGNORE partial edge fragments or isolated words from adjacent pages. Output ONLY the extracted text. No hallucination.」

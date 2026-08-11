@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:http/http.dart' as http;
 import 'storage_service.dart';
+import 'model_selector_service.dart';
 
 /// Gemini 服務層 (2026 最優化單次聚合架構 - Region-Level Purge 版)：
 /// 1. 第一階段 OCR：使用 JSON Schema 與區域連坐法進行物理裁切
@@ -29,31 +30,9 @@ class GeminiService {
       final resp = await dio.get('$baseUrl/models', queryParameters: {'key': apiKey});
       final models = (resp.data['models'] as List<dynamic>?) ?? [];
 
-      final flashModels = models
-          .where((m) {
-            final name = (m['name'] as String).toLowerCase();
-            final methods = m['supportedGenerationMethods'] as List<dynamic>? ?? [];
-            
-            // 條件 C：必須支援 generateContent
-            if (!methods.contains('generateContent')) return false;
-            
-            // 條件 B：防禦降級，絕對不可包含 lite 或 8b
-            if (name.contains('lite') || name.contains('8b')) return false;
-            
-            // 條件 A：必須包含 flash 或 pro
-            return name.contains('flash') || name.contains('pro');
-          })
-          .map((m) => m['name'] as String)
-          .toList();
-
-      if (flashModels.isNotEmpty) {
-        flashModels.sort((a, b) => a.compareTo(b));
-        _cachedModel = flashModels.last.replaceFirst('models/', '');
-        print('[GeminiService] 選擇的 OCR Flash 模型: $_cachedModel');
-        return _cachedModel!;
-      } else {
-        throw Exception('在您的 API Key 權限中找不到可用的 Flash 模型。');
-      }
+      final bestModel = ModelSelectorService.selectBestModel(models, isOcr: true);
+      _cachedModel = bestModel;
+      return bestModel;
     } on DioException catch (e) {
       throw Exception('無法取得模型列表: ${e.message}\n${e.response?.data ?? ""}');
     } catch (e) {
@@ -73,28 +52,9 @@ class GeminiService {
       final resp = await dio.get('$baseUrl/models', queryParameters: {'key': apiKey});
       final models = (resp.data['models'] as List<dynamic>?) ?? [];
 
-      final ttsModels = models
-          .where((m) {
-            final name = (m['name'] as String).toLowerCase();
-            
-            // 條件 B：防禦降級，絕對不可包含 lite 或 8b
-            if (name.contains('lite') || name.contains('8b')) return false;
-            
-            // 條件 A：必須包含 flash (不需要耗費 pro 算力)
-            return name.contains('flash');
-          })
-          .map((m) => m['name'] as String)
-          .toList();
-
-      if (ttsModels.isNotEmpty) {
-        ttsModels.sort((a, b) => a.compareTo(b));
-        _cachedTtsModel = ttsModels.last.replaceFirst('models/', '');
-        print('[GeminiService] 選擇的 TTS 模型: $_cachedTtsModel');
-        return _cachedTtsModel!;
-      } else {
-        // Fallback if no specific tts model is found (e.g. some early access accounts)
-        return await _discoverFlashModel(apiKey);
-      }
+      final bestModel = ModelSelectorService.selectBestModel(models, isOcr: false);
+      _cachedTtsModel = bestModel;
+      return bestModel;
     } catch (e) {
       return await _discoverFlashModel(apiKey);
     }
