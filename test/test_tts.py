@@ -2,17 +2,20 @@ import json
 import time
 import urllib.request
 import urllib.error
+import sys
 
-API_KEY = "AQ.Ab8RN6IMDVcIx1EOzQTtubhX95JI93axVD_pdKL3bbS57vJ74Q"
-MODEL = "gemini-1.5-flash"
+API_KEY = sys.argv[1] if len(sys.argv) > 1 else "AQ.Ab8RN6IMDVcIx1EOzQTtubhX95JI93axVD_pdKL3bbS57vJ74Q"
+MODEL = "gemini-3.6-flash"
 URL = f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:generateContent?key={API_KEY}"
+
+prompt = "測試語音能力，請念出：你好，這是一段測試音檔。"
 
 payload = {
     "contents": [
         {
             "role": "user",
             "parts": [
-                {"text": "測試語音能力。"}
+                {"text": prompt}
             ]
         }
     ],

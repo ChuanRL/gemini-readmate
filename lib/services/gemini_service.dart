@@ -172,20 +172,20 @@ class GeminiService {
         url.toString(),
         cancelToken: _cancelToken,
         data: {
-          "contents": [
-            {
-              "role": "user",
-              "parts": [
-                {
-                  "inlineData": {
-                    "mimeType": "image/jpeg",
-                    "data": base64Jpeg
-                  }
-                },
-                {"text": systemInstruction}
-              ]
-            }
-          ],
+        "contents": [
+          {
+            "role": "user",
+            "parts": [
+              {"text": systemInstruction},
+              {
+                "inlineData": {
+                  "mimeType": "image/jpeg",
+                  "data": base64Jpeg
+                }
+              }
+            ]
+          }
+        ],
           "generationConfig": {
             "temperature": 0.0,
             "responseMimeType": "application/json",
