@@ -149,118 +149,62 @@ class GeminiService {
     final baseUrl = _getBaseUrl();
     final url = Uri.parse('$baseUrl/models/$modelName:generateContent?key=$apiKey');
     _cancelToken = CancelToken();
-    final dio = _createDio(onLog: onLog);
-    
-    final userPrompt = StorageService.getPrompt();
-    final systemInstruction = '''
-你現在是一個「印刷廠的排版校對掃描器」，不是 AI，也沒有人類常識。
-這張圖是印刷廠的測試稿，上面印著隨機抽取的文字片段，並不是一個完整的故事。
 
-【絕對禁止事項（違反將導致當機）】：
-1. 嚴禁腦補：不可用任何故事、童話、常識來填補或連貫句子。
-2. 嚴禁翻譯或改變原文。
-3. 嚴禁輸出任何「畫面上沒有實體印出來」的字。
-
-【任務要求】：
-請「極度冷酷且機械化」地把畫面上「清晰可見的實體墨水字」轉成文字。字跡若被切斷就不要猜。如果畫面上只有兩個字，你就只能輸出兩個字。
-
-【使用者偏好】：$userPrompt
-''';
+    // 使用極簡純文字提示詞，徹底阻斷模型的「JSON 推理」與「童話補全」神經元
+    const systemInstruction = 
+        '請你將這張圖片的文字一字不漏地轉錄出來。\n'
+        '這是一本直排的童書，請由右至左、由上而下閱讀。\n'
+        '如果遇到標題，請在前面加上 {標題}，例如：{標題}大獅子和小蚊子\n'
+        '絕對不要自己發明文字，圖片上到哪裡就停在哪裡！';
 
     try {
       final response = await dio.post(
         url.toString(),
         cancelToken: _cancelToken,
         data: {
-        "contents": [
-          {
-            "role": "user",
-            "parts": [
-              {"text": systemInstruction},
-              {
-                "inlineData": {
-                  "mimeType": "image/jpeg",
-                  "data": base64Jpeg
-                }
-              }
-            ]
-          }
-        ],
-          "generationConfig": {
-            "temperature": 0.0,
-            "responseMimeType": "application/json",
-            "responseSchema": {
-              "type": "OBJECT",
-              "properties": {
-                "illustration_description_ignore": {
-                  "type": "STRING",
-                  "description": "【注意力排流】請詳細描述畫面中的插圖。此欄位僅用於吸收您的視覺注意力。"
-                },
-                "extracted_pages": {
-                  "type": "ARRAY",
-                  "items": {
-                    "type": "OBJECT",
-                    "properties": {
-                      "page_side": {
-                        "type": "STRING",
-                        "enum": ["LEFT_PAGE", "RIGHT_PAGE"]
-                      },
-                      "is_truncated": {
-                        "type": "BOOLEAN",
-                        "description": "若此頁面有文字被邊界切斷，請設為 true。"
-                      },
-                      "blocks": {
-                        "type": "ARRAY",
-                        "items": {
-                          "type": "OBJECT",
-                          "properties": {
-                            "block_type": {
-                              "type": "STRING",
-                              "enum": ["TITLE", "STORY_TEXT", "PAGE_NUMBER"]
-                            },
-                            "text": {
-                              "type": "STRING"
-                            }
-                          },
-                          "required": ["block_type", "text"]
-                        }
-                      }
-                    },
-                    "required": ["page_side", "is_truncated", "blocks"]
+          "contents": [
+            {
+              "role": "user",
+              "parts": [
+                {"text": systemInstruction},
+                {
+                  "inlineData": {
+                    "mimeType": "image/jpeg",
+                    "data": base64Jpeg
                   }
                 }
-              },
-              "required": ["illustration_description_ignore", "extracted_pages"]
+              ]
             }
+          ],
+          "generationConfig": {
+            "temperature": 0.0,
+            "responseMimeType": "text/plain"
           }
         }
       );
 
       final data = response.data as Map<String, dynamic>;
-      final text = data['candidates'][0]['content']['parts'][0]['text'];
-      final Map<String, dynamic> result = jsonDecode(text);
+      final text = data['candidates'][0]['content']['parts'][0]['text'] as String;
       
-      final pages = result['extracted_pages'] as List<dynamic>?;
-      if (pages == null || pages.isEmpty) {
+      if (text.trim().isEmpty) {
         return {'isBook': false, 'text': ''};
       }
 
       List<Map<String, dynamic>> finalBlocks = [];
-      for (var page in pages) {
-        final blocks = page['blocks'] as List<dynamic>? ?? [];
-        for (var block in blocks) {
-          final blockType = block['block_type'] as String?;
-          final blockText = block['text']?.toString().trim() ?? '';
-          
-          if (blockText.isNotEmpty && blockType != 'PAGE_NUMBER') {
-            finalBlocks.add({
-              'text': blockText,
-              'isTitle': blockType == 'TITLE',
-            });
+      final lines = text.split('\n');
+      for (var line in lines) {
+        if (line.trim().isEmpty) continue;
+        
+        if (line.contains('{標題}')) {
+          final titleText = line.replaceAll('{標題}', '').trim();
+          if (titleText.isNotEmpty) {
+            finalBlocks.add({'block_type': 'TITLE', 'text': titleText});
           }
+        } else {
+          finalBlocks.add({'block_type': 'STORY_TEXT', 'text': line.trim()});
         }
       }
-      
+
       return {
         'isBook': true,
         'blocks': finalBlocks,

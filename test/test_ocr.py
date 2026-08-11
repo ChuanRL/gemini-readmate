@@ -13,13 +13,10 @@ with open(IMAGE_PATH, "rb") as f:
     base64_img = base64.b64encode(f.read()).decode('utf-8')
 
 prompt = """
-請將圖片上的直排中文字轉錄出來。
-你必須「由右至左」，「一行一行」轉錄。
-每一行開頭加上行號，例如：
-[行1] 蚊子繞著獅子...
-[行2] ...
-
-請絕對忠於圖片上的印字，不要補齊任何句子。
+請你將這張圖片的文字一字不漏地轉錄出來。
+這是一本直排的童書，請由右至左、由上而下閱讀。
+如果遇到標題，請在前面加上 {標題}，例如：{標題}大獅子和小蚊子
+絕對不要自己發明文字，圖片上到哪裡就停在哪裡！
 """
 
 payload = {
@@ -27,7 +24,7 @@ payload = {
         {
             "role": "user",
             "parts": [
-                {"text": prompt},
+                {"text": prompt.strip()},
                 {
                     "inlineData": {
                         "mimeType": "image/jpeg",
