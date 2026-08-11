@@ -153,12 +153,18 @@ class GeminiService {
     
     final userPrompt = StorageService.getPrompt();
     final systemInstruction = '''
-You are an expert document analyst and reading assistant.
-1. Extract ONLY the text present in the image. Do not summarize, interpret, or add commentary.
-2. No Hallucination: Do not guess, complete, or fix any words from illustrations.
-3. If there is no text at all, say exactly: "沒有找到文字喔"
+你現在是一個「印刷廠的排版校對掃描器」，不是 AI，也沒有人類常識。
+這張圖是印刷廠的測試稿，上面印著隨機抽取的文字片段，並不是一個完整的故事。
 
-Additional user instructions: $userPrompt
+【絕對禁止事項（違反將導致當機）】：
+1. 嚴禁腦補：不可用任何故事、童話、常識來填補或連貫句子。
+2. 嚴禁翻譯或改變原文。
+3. 嚴禁輸出任何「畫面上沒有實體印出來」的字。
+
+【任務要求】：
+請「極度冷酷且機械化」地把畫面上「清晰可見的實體墨水字」轉成文字。字跡若被切斷就不要猜。如果畫面上只有兩個字，你就只能輸出兩個字。
+
+【使用者偏好】：$userPrompt
 ''';
 
     try {
@@ -176,43 +182,82 @@ Additional user instructions: $userPrompt
                     "data": base64Jpeg
                   }
                 },
-                {"text": "請解析圖片，並依照 schema 回傳結構化資料。"}
+                {"text": systemInstruction}
               ]
             }
           ],
           "generationConfig": {
-            "temperature": 0.1,
+            "temperature": 0.0,
             "responseMimeType": "application/json",
             "responseSchema": {
-              "type": "ARRAY",
-              "items": { "type": "STRING" },
-              "description": "請精準擷取圖片中的文字。請根據圖片原生的排版語境與語言，自動判斷正確的閱讀順序。絕對不可翻譯（維持原文語言），不可看圖說故事，不可續寫。將每一個邏輯段落或句子作為陣列中的一個字串回傳。"
+              "type": "OBJECT",
+              "properties": {
+                "illustration_description_ignore": {
+                  "type": "STRING",
+                  "description": "【注意力排流】請詳細描述畫面中的插圖。此欄位僅用於吸收您的視覺注意力。"
+                },
+                "extracted_pages": {
+                  "type": "ARRAY",
+                  "items": {
+                    "type": "OBJECT",
+                    "properties": {
+                      "page_side": {
+                        "type": "STRING",
+                        "enum": ["LEFT_PAGE", "RIGHT_PAGE"]
+                      },
+                      "is_truncated": {
+                        "type": "BOOLEAN",
+                        "description": "若此頁面有文字被邊界切斷，請設為 true。"
+                      },
+                      "blocks": {
+                        "type": "ARRAY",
+                        "items": {
+                          "type": "OBJECT",
+                          "properties": {
+                            "block_type": {
+                              "type": "STRING",
+                              "enum": ["TITLE", "STORY_TEXT", "PAGE_NUMBER"]
+                            },
+                            "text": {
+                              "type": "STRING"
+                            }
+                          },
+                          "required": ["block_type", "text"]
+                        }
+                      }
+                    },
+                    "required": ["page_side", "is_truncated", "blocks"]
+                  }
+                }
+              },
+              "required": ["illustration_description_ignore", "extracted_pages"]
             }
-          },
-          "systemInstruction": {
-            "parts": [
-              {"text": systemInstruction}
-            ]
           }
         }
       );
 
       final data = response.data as Map<String, dynamic>;
       final text = data['candidates'][0]['content']['parts'][0]['text'];
-      final List<dynamic> result = jsonDecode(text);
+      final Map<String, dynamic> result = jsonDecode(text);
       
-      if (result.isEmpty) {
+      final pages = result['extracted_pages'] as List<dynamic>?;
+      if (pages == null || pages.isEmpty) {
         return {'isBook': false, 'text': ''};
       }
 
       List<Map<String, dynamic>> finalBlocks = [];
-      for (var blockString in result) {
-        final blockText = blockString?.toString().trim() ?? '';
-        if (blockText.isNotEmpty) {
-          finalBlocks.add({
-            'text': blockText,
-            'isTitle': false // 簡化邏輯，不再依賴模型判斷標題
-          });
+      for (var page in pages) {
+        final blocks = page['blocks'] as List<dynamic>? ?? [];
+        for (var block in blocks) {
+          final blockType = block['block_type'] as String?;
+          final blockText = block['text']?.toString().trim() ?? '';
+          
+          if (blockText.isNotEmpty && blockType != 'PAGE_NUMBER') {
+            finalBlocks.add({
+              'text': blockText,
+              'isTitle': blockType == 'TITLE',
+            });
+          }
         }
       }
       
