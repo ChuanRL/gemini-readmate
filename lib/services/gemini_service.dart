@@ -233,7 +233,8 @@ class GeminiService {
       '      "text_box": [ymin, xmin, ymax, xmax]  // boundary of the text inside the page 0-1000\n'
       '    }\n'
       '  ]\n'
-      '}';
+      '}\n'
+      'CRITICAL: If the image shows a book spread with TWO pages (left and right), you MUST return TWO objects in the "pages" array, one for each page.';
 
     Map<String, dynamic> layoutJson = {};
     try {
@@ -314,14 +315,8 @@ class GeminiService {
 
     onLog?.call('🚀 [Phase 3] 啟動異步 OCR 佇列，共 ${finalTextBoxes.length} 塊');
     
-    final String promptConstraint = 'You are a strict OCR engine. OCR all text accurately.';
-    final systemInstruction = '$promptConstraint\n'
-        'Output EXACTLY as a JSON array with this structure:\n'
-        '[\n'
-        '  {"is_title": true, "chars": ["大", "獅", "子"]},\n'
-        '  {"is_title": false, "chars": ["嗡", "嗡", "嗡"]}\n'
-        ']\n'
-        'Each Chinese character must be a separate element in the array. Never invent text.';
+    final String systemInstruction = 'You are a strict OCR engine. Extract all text accurately.\n'
+        'Output the extracted text ONLY. Do NOT wrap it in JSON. Do NOT invent text. If there is no text, output exactly "沒有找到文字喔".';
 
     for (int i = 0; i < finalTextBoxes.length; i++) {
       if (i > 0) {
@@ -352,31 +347,20 @@ class GeminiService {
                 ]
               }
             ],
-            "generationConfig": {"temperature": 0.0, "responseMimeType": "application/json"}
+            "generationConfig": {"temperature": 0.0, "responseMimeType": "text/plain"}
           },
           onLog: onLog
         );
 
         final text = response.data['candidates'][0]['content']['parts'][0]['text'] as String;
-        if (text.trim().isEmpty || text.trim() == '[]') {
+        if (text.trim().isEmpty) {
           throw Exception('模型偷懶回傳空值');
         }
 
-        final jsonResult = jsonDecode(text);
-        if (jsonResult is List) {
-          for (var item in jsonResult) {
-            if (item is Map) {
-              final isTitle = item['is_title'] == true;
-              final charsList = item['chars'] as List<dynamic>?;
-              if (charsList != null && charsList.isNotEmpty) {
-                chunkBlocks.add({
-                  'block_type': isTitle ? 'TITLE' : 'STORY_TEXT',
-                  'text': charsList.join('').trim()
-                });
-              }
-            }
-          }
-        }
+        chunkBlocks.add({
+          'block_type': 'STORY_TEXT',
+          'text': text.trim()
+        });
         success = true;
         onLog?.call('✅ Chunk ${i + 1} 辨識成功');
       } catch (e) {
@@ -459,7 +443,16 @@ class GeminiService {
         "contents": [
           {"role": "user", "parts": [{"text": dynamicPrompt}]}
         ],
-        "generationConfig": {"responseModalities": ["AUDIO"]}
+        "generationConfig": {
+          "responseModalities": ["AUDIO"],
+          "speechConfig": {
+            "voiceConfig": {
+              "prebuiltVoiceConfig": {
+                "voiceName": "Puck"
+              }
+            }
+          }
+        }
       };
 
       try {
