@@ -193,8 +193,8 @@ class GeminiService {
       cropped = img.copyRotate(cropped, angle: rotationAngle);
     }
 
-    // 3. 針對 Gemini Lite 最佳化畫質壓縮 (限制最大邊長 3072)
-    const int maxDimension = 3072;
+    // 3. 限制最大邊長 1024 (確保只辨識目標文字)
+    const int maxDimension = 1024;
     if (cropped.width > maxDimension || cropped.height > maxDimension) {
       if (cropped.width > cropped.height) {
         cropped = img.copyResize(cropped, width: maxDimension);
@@ -203,8 +203,9 @@ class GeminiService {
       }
     }
 
-    // 4. Adobe 級光照洗白
-    img.adjustColor(cropped, contrast: 1.25, gamma: 0.85);
+    // 4. Adobe 級光照洗白 (浮水印與圖案淡化)
+    cropped = img.grayscale(cropped);
+    img.adjustColor(cropped, contrast: 1.5, exposure: 0.1);
 
     final bytes = img.encodeJpg(cropped, quality: 90);
     return base64Encode(bytes);
@@ -223,18 +224,22 @@ class GeminiService {
     onLog?.call('🔄 [Phase 1] 巨觀尋標與密度鑑定...');
     
     final phase1Instruction = 
-      'You are a document layout parser. Analyze the image and return EXACTLY this JSON structure:\n'
+      'You are a document layout parser. Classify the layout into case_type A, B, or C:\n'
+      '- A: Two open pages (spread). Split by spine.\n'
+      '- B: One main page (>=70% area) + noise/fragments of other pages.\n'
+      '- C: Only paragraph text with incomplete text/noise around it.\n\n'
+      'Return EXACTLY this JSON structure:\n'
       '{\n'
-      '  "rotation_angle": 0, // integer degrees to make text upright (e.g. 0, 90, 22, -15)\n'
-      '  "needs_splitting": false, // true ONLY IF it is a very dense university textbook.\n'
+      '  "case_type": "A",\n'
+      '  "rotation_angle": 0,\n'
+      '  "spine_x": 500, // X-coord (0-1000) of book spine. ONLY if A or B (w/ 2 pages).\n'
       '  "pages": [\n'
-      '    {\n'
-      '      "page_box": [ymin, xmin, ymax, xmax], // physical paper boundary 0-1000\n'
-      '      "text_box": [ymin, xmin, ymax, xmax]  // boundary of the text inside the page 0-1000\n'
-      '    }\n'
+      '    { "page_box": [ymin, xmin, ymax, xmax] }\n'
+      '  ],\n'
+      '  "text_blocks": [\n'
+      '    { "box": [ymin, xmin, ymax, xmax] } // COMPLETE paragraphs ONLY (case C)\n'
       '  ]\n'
-      '}\n'
-      'CRITICAL: If the image shows a book spread with TWO pages (left and right), you MUST return TWO objects in the "pages" array, one for each page.';
+      '}';
 
     Map<String, dynamic> layoutJson = {};
     try {
@@ -264,48 +269,42 @@ class GeminiService {
       return;
     }
 
+    String caseType = layoutJson['case_type'] ?? 'C';
     int rotation = layoutJson['rotation_angle'] ?? 0;
-    bool needsSplitting = layoutJson['needs_splitting'] == true;
+    int spineX = layoutJson['spine_x'] ?? 500;
     List<dynamic> rawPages = layoutJson['pages'] ?? [];
+    List<dynamic> rawBlocks = layoutJson['text_blocks'] ?? [];
 
-    onLog?.call('🔄 [Phase 2] 本機面積過濾 (70% 閥值) 與洗白裁切...');
+    onLog?.call('🔄 [Phase 2] 本機判斷為 Case $caseType，準備裁切...');
     
-    double maxArea = 0;
-    for (var p in rawPages) {
-      final pb = p['page_box'];
-      if (pb != null && pb.length == 4) {
-        double area = (pb[2] - pb[0]) * (pb[3] - pb[1]).toDouble();
-        if (area > maxArea) maxArea = area;
-      }
-    }
+    List<List<int>> finalTextBoxes = [];
 
-    List<List<int>> validTextBoxes = [];
-    for (var p in rawPages) {
-      final pb = p['page_box'];
-      final tb = p['text_box'];
-      if (pb != null && pb.length == 4 && tb != null && tb.length == 4) {
-        double area = (pb[2] - pb[0]) * (pb[3] - pb[1]).toDouble();
-        if (area >= maxArea * 0.70) {
-          validTextBoxes.add(List<int>.from(tb));
-        } else {
-          onLog?.call('🗑️ 捨棄嚴重扭曲或殘留邊緣 (面積 $area < 閾值 ${maxArea * 0.70})');
+    if (caseType == 'A' || (caseType == 'B' && rawPages.length >= 2 && spineX > 0 && spineX < 1000)) {
+      onLog?.call('✂️ 偵測為雙頁展開，沿書脊 (X=$spineX) 裁切兩頁');
+      finalTextBoxes.add([0, 0, 1000, spineX]);
+      finalTextBoxes.add([0, spineX, 1000, 1000]);
+    } else if (caseType == 'B') {
+      double maxArea = 0;
+      List<int> bestBox = [0, 0, 1000, 1000];
+      for (var p in rawPages) {
+        final pb = p['page_box'];
+        if (pb != null && pb.length == 4) {
+          double area = (pb[2] - pb[0]) * (pb[3] - pb[1]).toDouble();
+          if (area > maxArea) { maxArea = area; bestBox = List<int>.from(pb); }
         }
       }
-    }
-
-    if (validTextBoxes.isEmpty) {
-      onLog?.call('⚠️ 沒有找到有效的文字區域');
-      yield {'isBook': false, 'text': ''};
-      return;
-    }
-
-    List<List<int>> finalTextBoxes = [];
-    for (var box in validTextBoxes) {
-      if (needsSplitting) {
-        onLog?.call('✂️ 偵測到高密度文本，進行動態切塊 (Splitting)');
-        finalTextBoxes.addAll(_splitTextBox(box, 3));
+      onLog?.call('✂️ 偵測為主頁+碎片，僅保留主頁');
+      finalTextBoxes.add(bestBox);
+    } else {
+      onLog?.call('✂️ 偵測為段落文字，過濾四周干擾');
+      if (rawBlocks.isNotEmpty) {
+        for (var b in rawBlocks) {
+          if (b['box'] != null && b['box'].length == 4) {
+            finalTextBoxes.add(List<int>.from(b['box']));
+          }
+        }
       } else {
-        finalTextBoxes.add(box);
+        finalTextBoxes.add([0, 0, 1000, 1000]);
       }
     }
 
@@ -358,8 +357,8 @@ class GeminiService {
         }
 
         chunkBlocks.add({
-          'block_type': 'STORY_TEXT',
-          'text': text.trim()
+          'block_type': text.contains('{title}') ? 'TITLE' : 'STORY_TEXT',
+          'text': text.replaceAll('{title}', '').trim()
         });
         success = true;
         onLog?.call('✅ Chunk ${i + 1} 辨識成功');
