@@ -32,9 +32,11 @@
     1.  **黑名單過濾 (Blacklist Filter)**：絕對剔除包含 `image`, `lite`, `8b`, `nano` 等會造成 429 錯誤或幻覺 (降智) 的模型。
     2.  **版本主導權重 (Version Dominance)**：自動解析大版本號（如 3.6 -> 360 分），確保新版發布時自動上位。
     3.  **防破產與全模態加權 (Free-Tier Protection)**：
-        *   **OCR**：重罰 `pro` (-500分) 以防榨乾配額；重賞 `flash` (+100分) 取其高性價比。
-        *   **TTS**：重罰 `pro` (-500分)；重賞 `flash` (+100分)；微幅獎勵 `tts` 但不允許逆襲高版本 Flash。
-    *   *目標*：此演算法能確保 2026 年甚至未來，系統都能極度精準地選出 `gemini-3.6-flash` (或其後繼全模態版本)，從源頭杜絕「因算力不足導致看圖說故事幻覺」以及「錯用語音模型導致 45 秒延遲」的致命問題。
+        *   **OCR**：重罰 `pro` (-5000分) 以防榨乾配額；重賞 `lite` (+600分) 因為 Lite 模型較不易對殘缺頁面產生嚴重幻覺；`flash` (+100分)。
+        *   **TTS**：包含 `tts` 專屬字眼絕對優先 (+5000)；`live` 或 `voice` 字眼次優 (+2000)；`flash` 墊底 (+100)。重罰 `pro` (-5000分)。
+    *   *目標*：此演算法能確保極度精準地選出當下最適配的模型，從源頭杜絕「因算力過剩導致看圖說故事幻覺」以及語音延遲的問題。
+*   **Top-3 跨階模型降級 (Fallback Mechanism)**：
+    *   在發送 OCR 或 TTS 請求時，系統不再只針對第一名模型死磕重試，而是採取「Top 1 -> Top 2 -> Top 3」的單次切換策略。若遇到 503/403 錯誤，會自動降級並切換至次優選模型，直到前三名皆失敗才中斷。
 *   **兩階段 API 處理與雙 Prompt 注入機制**：
     1.  **階段一 (視覺 OCR - 萃取與除錯)**：將相機畫面送入 Gemini 進行辨識。
         *   *後台固定 Prompt*：「You are a reading assistant. Extract and read ONLY the complete text from the PRIMARY full page. IGNORE partial edge fragments or isolated words from adjacent pages. Output ONLY the extracted text. No hallucination.」
@@ -44,13 +46,13 @@
         *   *動態行為*：如果使用者設定的 Prompt 提及「遇到 6 歲以下兒童不宜的不要辨識」，在階段二會被解讀為「不要朗讀」，進而控制最終的語音輸出。
 
 ### 2.4 v0.5.x 核心架構演進 (核心體驗優化)
-*   **Block Isolation (獨立區塊隔離)**：捨棄「全頁讀取」思維，改採結構化 JSON Array。視覺 OCR 會將畫面切分為不同區塊，並利用 `is_cut_off` 屬性在客戶端精準過濾掉因相機邊緣截斷的殘缺句子。
-*   **Omnidirectional Anti-Hallucination OCR (全方位反幻覺識別)**：嚴禁模型看圖說故事或編造情節，並強制支援各國語言的任意排版流向 (包含直排、橫排、LRT、RTL) 及任意傾斜角度。
+*   **Block Isolation (獨立區塊隔離與物理彎曲過濾)**：捨棄「全頁讀取」思維，改採結構化 JSON Array。針對書本攝影邊緣的殘缺扭曲，實作 **70% 面積閥值過濾**，徹底捨棄過小的殘留邊緣。
+*   **Omnidirectional Anti-Hallucination OCR (全方位反幻覺識別)**：
+    *   解除固定角度限制，允許模型回傳**任意傾斜角度** (如 22 度) 進行精確轉正。
+    *   在送入 OCR 前，新增 **Gemini Lite 最佳化壓縮**，將圖片長寬壓縮限制在 3072 以內，減少模型運算負擔並精確控制文字清晰度。
 *   **Exponential Play-Triggered Prefetch (指數型播放觸發預載)**：為避開 Free Tier API (3 RPM) 限制：
-    *   切割文字時嚴格以「。與 .」進行斷句以保證語意。
-    *   將切出的句子以 `2, 5, 12, 30, 70` 句的方式「指數型」打包為 Chunk。
-    *   當前一個 Chunk **開始播放時**才去預載下一個 Chunk，利用播放時間創造完美的 API 冷卻期 (Natural Gap)。
-*   **Smart Title Pause (智慧標題停頓)**：OCR 過程中，若偵測到獨立一行的粗大字體，標記為 `TITLE` 並獨立成塊。當該塊朗讀完畢時，強制加入 `0.8秒` 換氣停頓，確保聽覺體驗不結巴。
+    *   將切出的句子以 **2, 5, 12, 30** 句的方式「漸進式」打包為 Chunk，兼顧首播無延遲與減少後續 API 請求數。
+*   **Smart Title Pause (智慧標題與書脊停頓)**：在 `TITLE` 標籤與 `STORY_TEXT` 交接處，以及**書脊處 (跨頁面的交界點)**，強制插入特定的停頓 (Pause) 邏輯，使合成語音更加自然不突兀。
 
 ### 2.5 閱讀 UI 狀態機與隱藏設定入口
 1.  **隱藏設定入口**：在畫面的角落會有一個「半透明的上鎖圖示」。**長按**該圖示後，會進入「設定」頁面。
