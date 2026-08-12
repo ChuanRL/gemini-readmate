@@ -35,6 +35,7 @@ jobs:
           sed -i '/compileSdk = 36/a \    packagingOptions { jniLibs { useLegacyPackaging = true } }' android/app/build.gradle.kts
           sed -i 's/minSdk = flutter.minSdkVersion/minSdk = 28/' android/app/build.gradle.kts
           sed -i 's/targetSdk = flutter.targetSdkVersion/targetSdk = 34/' android/app/build.gradle.kts
+          sed -i 's/applicationId = "com.example.gemini_readmate"/applicationId = "com.example.gemini_readmate.test"/' android/app/build.gradle.kts
           
       - name: Add Permissions & Update App Label
         run: |
@@ -87,10 +88,10 @@ jobs:
         run: flutter build apk --debug
         
       - name: Rename APK
-        run: mv build/app/outputs/flutter-apk/app-debug.apk build/app/outputs/flutter-apk/GeminiReadMate-v0.6.2.2.apk
+        run: mv build/app/outputs/flutter-apk/app-debug.apk build/app/outputs/flutter-apk/GeminiReadMate-v0.6.2.3-test.apk
         
       - name: Upload APK
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v4
         with:
           name: GeminiReadMate-APK
-          path: build/app/outputs/flutter-apk/GeminiReadMate-v0.6.2.2.apk
+          path: build/app/outputs/flutter-apk/GeminiReadMate-v0.6.2.3-test.apk
