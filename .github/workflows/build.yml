@@ -47,11 +47,12 @@ jobs:
           tree = ET.parse(manifest_path)
           root = tree.getroot()
           
-          # Update Label
+          # Update Label and extractNativeLibs (for Android 15+ 16KB page size compatibility)
           ns = {"android": "http://schemas.android.com/apk/res/android"}
           app = root.find("application")
           if app is not None:
               app.set("{http://schemas.android.com/apk/res/android}label", "小樹懶伴讀")
+              app.set("{http://schemas.android.com/apk/res/android}extractNativeLibs", "true")
           
           # Add permissions safely
           required_permissions = [
