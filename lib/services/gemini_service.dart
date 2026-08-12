@@ -314,13 +314,14 @@ class GeminiService {
 
     onLog?.call('🚀 [Phase 3] 啟動異步 OCR 佇列，共 ${finalTextBoxes.length} 塊');
     
-    final String systemInstruction = 'You are a strict OCR engine. Extract all text accurately.\n'
+    final String systemInstruction = '你是嚴格OCR，只辨識文字。遇到文章的標題請用{title}標示。\n'
+        'CRITICAL: 絕對不要辨識或輸出「頁碼」(Page numbers)。請直接忽略角落或邊緣的孤立數字。\n'
         'Output the extracted text ONLY. Do NOT wrap it in JSON. Do NOT invent text. If there is no text, output exactly "沒有找到文字喔".';
 
     for (int i = 0; i < finalTextBoxes.length; i++) {
       if (i > 0) {
-        onLog?.call('⏳ 節流保護 (Rate Limiting)，等待 20 秒...');
-        await Future.delayed(const Duration(seconds: 20));
+        onLog?.call('⏳ 節流保護 (Rate Limiting)，等待 5 秒...');
+        await Future.delayed(const Duration(seconds: 5));
       }
 
       onLog?.call('▶️ 處理 Chunk ${i + 1} / ${finalTextBoxes.length}');
@@ -404,7 +405,7 @@ class GeminiService {
       if (text.isEmpty || text.contains('讀取失敗')) continue;
 
       if (block['block_type'] == 'TITLE') {
-        sentences.add(text + '......'); // TITLE 後停頓
+        sentences.add(text + '...'); // TITLE 後停頓縮短
       } else {
         // 將故事文本依據標點符號切分成句子
         final splitted = text.split(RegExp(r'(?<=[。！？!?\n]+)'));
@@ -412,7 +413,7 @@ class GeminiService {
       }
       // 書脊處(或不同區塊交界處)的停頓
       if (i < blocks.length - 1) {
-        sentences.add('......'); 
+        sentences.add('...'); // 停頓縮短
       }
     }
 
