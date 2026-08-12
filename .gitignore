@@ -1,1 +1,3 @@
 *.apk
+unupload/
+.agents/

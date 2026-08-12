@@ -176,16 +176,17 @@ class GeminiService {
   }
 
   static String _processImageChunk(img.Image originalImage, List<int> box, int rotationAngle) {
-    int ymin = (box[0] * originalImage.height ~/ 1000).clamp(0, originalImage.height);
-    int xmin = (box[1] * originalImage.width ~/ 1000).clamp(0, originalImage.width);
-    int ymax = (box[2] * originalImage.height ~/ 1000).clamp(0, originalImage.height);
-    int xmax = (box[3] * originalImage.width ~/ 1000).clamp(0, originalImage.width);
+    int padding = 25;
+    int ymin = (box[0] - padding).clamp(0, originalImage.height);
+    int xmin = (box[1] - padding).clamp(0, originalImage.width);
+    int ymax = (box[2] + padding).clamp(0, originalImage.height);
+    int xmax = (box[3] + padding).clamp(0, originalImage.width);
 
     int w = xmax - xmin;
     int h = ymax - ymin;
     if (w <= 0 || h <= 0) return ""; 
 
-    // 1. 裁切
+    // 1. 裁切 (使用原始未旋轉影像，配合還原後的真實像素座標)
     img.Image cropped = img.copyCrop(originalImage, x: xmin, y: ymin, width: w, height: h);
 
     // 2. 轉正 (支援任意角度)
@@ -203,9 +204,8 @@ class GeminiService {
       }
     }
 
-    // 4. Adobe Scan 級別光照校正與除干擾 (嚴格禁止手動灰階二值化，避免產生干擾性斑塊)
-    // 利用 Gamma 曲線修正洗去浮水印與背影，再用高對比度與曝光強化文字邊緣，並將色彩飽和度降至 0 (平滑過渡，不產生硬切斑塊)
-    img.adjustColor(cropped, gamma: 2.2, contrast: 1.8, exposure: 0.15, saturation: 0.0);
+    // 4. Adobe Scan 級別光照校正與除干擾 (V10 參數)
+    img.adjustColor(cropped, gamma: 1.8, contrast: 1.8, exposure: 0.1, saturation: 0.0);
 
     final bytes = img.encodeJpg(cropped, quality: 90);
     return base64Encode(bytes);
@@ -224,20 +224,24 @@ class GeminiService {
     onLog?.call('🔄 [Phase 1] 巨觀尋標與密度鑑定...');
     
     final phase1Instruction = 
-      'You are a document layout parser. Classify the layout into case_type A, B, or C:\n'
-      '- A: Two open pages (spread). Split by spine.\n'
-      '- B: One main page (>=70% area) + noise/fragments of other pages.\n'
-      '- C: Only paragraph text with incomplete text/noise around it.\n\n'
+      'You are an OCR and document layout parser. Analyze this raw camera photo of a book spread.\n'
+      'Find the bounding boxes for the overall pages and the specific text blocks.\n'
       'Return EXACTLY this JSON structure:\n'
       '{\n'
+      '  "full_image_box": [ymin, xmin, ymax, xmax], // MUST represent the max bounds of the entire image you see\n'
       '  "case_type": "A",\n'
-      '  "rotation_angle": 0,\n'
-      '  "spine_x": 500, // X-coord (0-1000) of book spine. ONLY if A or B (w/ 2 pages).\n'
+      '  "rotation_angle": 90,\n'
+      '  "spine_x": 500,\n'
+      '  "reading_direction": "right-to-left",\n'
       '  "pages": [\n'
-      '    { "page_box": [ymin, xmin, ymax, xmax] }\n'
+      '    { "page_side": "left", "box": [ymin, xmin, ymax, xmax] }\n'
       '  ],\n'
       '  "text_blocks": [\n'
-      '    { "box": [ymin, xmin, ymax, xmax] } // COMPLETE paragraphs ONLY (case C)\n'
+      '    { "page_side": "left", "box": [ymin, xmin, ymax, xmax] }\n'
+      '    // CRITICAL: Return exactly ONE single box per page that tightly encloses ALL text on that page, INCLUDING the story title AND the main paragraphs.\n'
+      '    // Even if there is a gap between the title and the text, you MUST stretch the box to include BOTH.\n'
+      '    // There should be exactly ONE text_block per physical page.\n'
+      '    // EXCLUDE illustrations, page numbers, and desk mat.\n'
       '  ]\n'
       '}';
 
@@ -271,46 +275,70 @@ class GeminiService {
 
     String caseType = layoutJson['case_type'] ?? 'C';
     int rotation = layoutJson['rotation_angle'] ?? 0;
-    int spineX = layoutJson['spine_x'] ?? 500;
+    String readingDir = layoutJson['reading_direction'] ?? 'right-to-left';
+    List<dynamic> fullBoxRaw = layoutJson['full_image_box'] ?? [0, 0, 1000, 1000];
     List<dynamic> rawPages = layoutJson['pages'] ?? [];
     List<dynamic> rawBlocks = layoutJson['text_blocks'] ?? [];
 
-    onLog?.call('🔄 [Phase 2] 本機判斷為 Case $caseType，準備裁切...');
-    
-    List<List<int>> finalTextBoxes = [];
-
-    if (caseType == 'A' || (caseType == 'B' && rawPages.length >= 2 && spineX > 0 && spineX < 1000)) {
-      onLog?.call('✂️ 偵測為雙頁展開，沿書脊 (X=$spineX) 裁切兩頁');
-      finalTextBoxes.add([0, 0, 1000, spineX]);
-      finalTextBoxes.add([0, spineX, 1000, 1000]);
-    } else if (caseType == 'B') {
-      double maxArea = 0;
-      List<int> bestBox = [0, 0, 1000, 1000];
-      for (var p in rawPages) {
-        final pb = p['page_box'];
-        if (pb != null && pb.length == 4) {
-          double area = (pb[2] - pb[0]) * (pb[3] - pb[1]).toDouble();
-          if (area > maxArea) { maxArea = area; bestBox = List<int>.from(pb); }
-        }
-      }
-      onLog?.call('✂️ 偵測為主頁+碎片，僅保留主頁');
-      finalTextBoxes.add(bestBox);
-    } else {
-      onLog?.call('✂️ 偵測為段落文字，過濾四周干擾');
-      if (rawBlocks.isNotEmpty) {
-        for (var b in rawBlocks) {
-          if (b['box'] != null && b['box'].length == 4) {
-            finalTextBoxes.add(List<int>.from(b['box']));
-          }
-        }
-      } else {
-        finalTextBoxes.add([0, 0, 1000, 1000]);
-      }
-    }
+    onLog?.call('🔄 [Phase 2] 本機準備裁切...');
 
     final Uint8List imageBytes = base64Decode(base64Jpeg);
     img.Image? decodedImage = img.decodeImage(imageBytes);
     if (decodedImage == null) return;
+
+    int origH = decodedImage.height;
+    int origW = decodedImage.width;
+    
+    int modelH = (fullBoxRaw[2] - fullBoxRaw[0]).toInt();
+    if (modelH <= 0) modelH = 1000;
+    int modelW = (fullBoxRaw[3] - fullBoxRaw[1]).toInt();
+    if (modelW <= 0) modelW = 1000;
+
+    List<int> transformBox(List<dynamic> box) {
+      double yScale = origH / modelH;
+      double xScale = origW / modelW;
+      int ymin = ((box[0] - fullBoxRaw[0]) * yScale).toInt();
+      int xmin = ((box[1] - fullBoxRaw[1]) * xScale).toInt();
+      int ymax = ((box[2] - fullBoxRaw[0]) * yScale).toInt();
+      int xmax = ((box[3] - fullBoxRaw[1]) * xScale).toInt();
+      return [ymin, xmin, ymax, xmax];
+    }
+    
+    List<List<int>> finalTextBoxes = [];
+
+    // 1. 優先使用 text_blocks
+    if (rawBlocks.isNotEmpty) {
+      for (var b in rawBlocks) {
+        if (b['box'] != null && b['box'].length == 4) {
+          finalTextBoxes.add(transformBox(b['box']));
+        }
+      }
+    }
+    
+    // 2. 如果沒有 text_blocks，Fallback 回實體頁面框 (pages)
+    if (finalTextBoxes.isEmpty && rawPages.isNotEmpty) {
+      onLog?.call('⚠️ 沒有發現純文字框，退回使用整頁裁切');
+      for (var p in rawPages) {
+         if (p['box'] != null && p['box'].length == 4) {
+            finalTextBoxes.add(transformBox(p['box']));
+         }
+      }
+    }
+    
+    // 3. 極端情況 Fallback (整張圖)
+    if (finalTextBoxes.isEmpty) {
+        onLog?.call('⚠️ 尋標完全失敗，保留全圖');
+        finalTextBoxes.add([0, 0, origH, origW]);
+    }
+    
+    // 4. 依照閱讀方向排序
+    if (readingDir.toLowerCase() == 'right-to-left') {
+        onLog?.call('🔄 偵測為直書排版 (右至左)，開始排序');
+        finalTextBoxes.sort((a, b) => b[1].compareTo(a[1]));
+    } else {
+        onLog?.call('🔄 偵測為橫書排版 (左至右)，開始排序');
+        finalTextBoxes.sort((a, b) => a[1].compareTo(b[1]));
+    }
 
     onLog?.call('🚀 [Phase 3] 啟動異步 OCR 佇列，共 ${finalTextBoxes.length} 塊');
     
@@ -383,6 +411,38 @@ class GeminiService {
         };
       }
     }
+  }
+
+  static Uint8List _addWavHeader(Uint8List pcmData, int sampleRate, int channels, int bitDepth) {
+    int byteRate = sampleRate * channels * (bitDepth ~/ 8);
+    int dataSize = pcmData.length;
+    int fileSize = dataSize + 36;
+    
+    final header = Uint8List(44);
+    final bdata = ByteData.view(header.buffer);
+    
+    // "RIFF"
+    header.setRange(0, 4, [82, 73, 70, 70]);
+    bdata.setUint32(4, fileSize, Endian.little);
+    // "WAVE"
+    header.setRange(8, 12, [87, 65, 86, 69]);
+    // "fmt "
+    header.setRange(12, 16, [102, 109, 116, 32]);
+    bdata.setUint32(16, 16, Endian.little); // subchunk1size (16 for PCM)
+    bdata.setUint16(20, 1, Endian.little); // audioFormat (1 for PCM)
+    bdata.setUint16(22, channels, Endian.little); // numChannels
+    bdata.setUint32(24, sampleRate, Endian.little); // sampleRate
+    bdata.setUint32(28, byteRate, Endian.little); // byteRate
+    bdata.setUint16(32, channels * (bitDepth ~/ 8), Endian.little); // blockAlign
+    bdata.setUint16(34, bitDepth, Endian.little); // bitsPerSample
+    // "data"
+    header.setRange(36, 40, [100, 97, 116, 97]);
+    bdata.setUint32(40, dataSize, Endian.little);
+    
+    final result = BytesBuilder();
+    result.add(header);
+    result.add(pcmData);
+    return result.toBytes();
   }
 
   /// TTS: 2-5-12-30 漸進式分段與停頓注入 (支援 TITLE 與書脊交界)
@@ -469,9 +529,24 @@ class GeminiService {
 
         for (var part in parts) {
           if (part['inlineData'] != null && part['inlineData']['data'] != null) {
-            final mimeType = part['inlineData']['mimeType'] as String;
             final base64Data = part['inlineData']['data'] as String;
-            onAudioReceived(base64Decode(base64Data), mimeType);
+            final audioBytes = base64Decode(base64Data);
+            
+            // 轉換 RAW PCM 為 WAV
+            final wavBytes = _addWavHeader(audioBytes, 24000, 1, 16);
+            onAudioReceived(wavBytes, 'audio/wav');
+            
+            // JIT Buffer 模擬播放等待，確保不會過快發送請求
+            double estDuration = audioBytes.length / (24000.0 * 2.0);
+            if (estDuration < 2.0) estDuration = 2.0;
+            
+            if (processedCount < sentences.length) {
+              double sleepTime = estDuration - 2.0;
+              if (sleepTime > 0) {
+                onLog?.call('⏳ [JIT Buffer] 模擬播放中，等待 ${sleepTime.toStringAsFixed(2)} 秒後啟動下一個 Chunk...');
+                await Future.delayed(Duration(milliseconds: (sleepTime * 1000).toInt()));
+              }
+            }
             break;
           }
         }
