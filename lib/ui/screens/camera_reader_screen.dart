@@ -245,7 +245,10 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
       final stopwatch = Stopwatch()..start();
       
       // 1. 萃取文字 (OCR 結構化 JSON 與本機裁切)
-      final extractedData = await GeminiService.extractTextFromImage(
+      bool isBook = true;
+      List<Map<String, dynamic>> blocks = [];
+      
+      await for (final data in GeminiService.extractTextFromImageStream(
         apiKey: apiKey,
         base64Jpeg: base64Jpeg,
         onLog: (msg) {
@@ -253,14 +256,17 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
             _addDebugLog(msg);
           }
         },
-      );
+      )) {
+        if (data['isBook'] == false) {
+          isBook = false;
+        }
+        if (data['blocks'] != null) {
+          blocks.addAll((data['blocks'] as List<dynamic>).cast<Map<String, dynamic>>());
+        }
+      }
       
       stopwatch.stop();
       _addDebugLog('影像辨識完成 (耗時: ${stopwatch.elapsedMilliseconds}ms)');
-      
-      final bool isBook = extractedData['isBook'];
-      final List<dynamic> blocksDynamic = extractedData['blocks'] ?? [];
-      final List<Map<String, dynamic>> blocks = blocksDynamic.cast<Map<String, dynamic>>();
       
       final String extractedText = blocks.map((b) => b['text'] as String).join(' ');
 
@@ -374,9 +380,14 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
           
           final stopwatch = Stopwatch()..start();
           try {
-            await GeminiService.generateAudioFromText(
+            await GeminiService.generateAudioFromBlocks(
               apiKey: apiKey,
-              text: chunk.text,
+              blocks: [
+                {
+                  'block_type': chunk.isTitle ? 'TITLE' : 'STORY_TEXT',
+                  'text': chunk.text
+                }
+              ],
               onLog: (msg) {
                 if (mounted) {
                   _addDebugLog(msg);
@@ -565,13 +576,41 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
                         ],
                       ),
                     )
-                  : const Center(
-                      child: Text(
-                        '小樹懶正在為您朗讀...',
-                        style: TextStyle(
-                          color: Colors.brown,
-                          fontSize: 24,
-                          fontWeight: FontWeight.bold,
+                  : Center(
+                      child: SingleChildScrollView(
+                        padding: const EdgeInsets.all(24),
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            const Text(
+                              '小樹懶正在為您準備...',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                color: Colors.brown,
+                                fontSize: 24,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                            if (_debugLogs.isNotEmpty) ...[
+                              const SizedBox(height: 32),
+                              Container(
+                                padding: const EdgeInsets.all(12),
+                                decoration: BoxDecoration(
+                                  color: Colors.black87,
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                                child: SelectableText(
+                                  _debugLogs,
+                                  style: const TextStyle(
+                                    color: Colors.greenAccent,
+                                    fontSize: 12,
+                                    fontFamily: 'monospace',
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ],
                         ),
                       ),
                     ),
