@@ -29,9 +29,10 @@ jobs:
       - name: Create Platform Folders
         run: flutter create . --platforms android
           
-      - name: Patch Android SDK versions
+      - name: Patch Android SDK versions and packaging
         run: |
           sed -i 's/compileSdk = flutter.compileSdkVersion/compileSdk = 36/' android/app/build.gradle.kts
+          sed -i '/compileSdk = 36/a \    packagingOptions { jniLibs { useLegacyPackaging = true } }' android/app/build.gradle.kts
           sed -i 's/minSdk = flutter.minSdkVersion/minSdk = 28/' android/app/build.gradle.kts
           sed -i 's/targetSdk = flutter.targetSdkVersion/targetSdk = 34/' android/app/build.gradle.kts
           
@@ -47,12 +48,11 @@ jobs:
           tree = ET.parse(manifest_path)
           root = tree.getroot()
           
-          # Update Label and extractNativeLibs (for Android 15+ 16KB page size compatibility)
+          # Update Label (Android 15+ 16KB page size compatibility is now handled in build.gradle.kts)
           ns = {"android": "http://schemas.android.com/apk/res/android"}
           app = root.find("application")
           if app is not None:
               app.set("{http://schemas.android.com/apk/res/android}label", "小樹懶伴讀")
-              app.set("{http://schemas.android.com/apk/res/android}extractNativeLibs", "true")
           
           # Add permissions safely
           required_permissions = [
