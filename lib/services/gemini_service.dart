@@ -203,9 +203,9 @@ class GeminiService {
       }
     }
 
-    // 4. Adobe 級光照洗白 (浮水印與圖案淡化)
-    cropped = img.grayscale(cropped);
-    img.adjustColor(cropped, contrast: 1.5, exposure: 0.1);
+    // 4. Adobe Scan 級別光照校正與除干擾 (嚴格禁止手動灰階二值化，避免產生干擾性斑塊)
+    // 利用 Gamma 曲線修正洗去浮水印與背影，再用高對比度與曝光強化文字邊緣，並將色彩飽和度降至 0 (平滑過渡，不產生硬切斑塊)
+    img.adjustColor(cropped, gamma: 2.2, contrast: 1.8, exposure: 0.15, saturation: 0.0);
 
     final bytes = img.encodeJpg(cropped, quality: 90);
     return base64Encode(bytes);
