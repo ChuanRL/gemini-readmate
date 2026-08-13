@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
 import 'dart:async';
+import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:async';
@@ -424,6 +425,20 @@ class GeminiService {
       
       String chunkBase64 = _processImageChunk(rotatedImage, finalTextBoxes[i]);
       if (chunkBase64.isEmpty) continue;
+
+      // --- 偵錯用：將送給 OCR 的圖片儲存到 Download/unupload ---
+      try {
+        final dir = Directory('/storage/emulated/0/Download/unupload');
+        if (!await dir.exists()) {
+          await dir.create(recursive: true);
+        }
+        final file = File('${dir.path}/ocr_chunk_${DateTime.now().millisecondsSinceEpoch}_$i.jpg');
+        await file.writeAsBytes(base64Decode(chunkBase64));
+        onLog?.call('📁 已儲存 OCR 裁切圖: ${file.path}');
+      } catch (e) {
+        onLog?.call('⚠️ 無法儲存裁切圖: $e');
+      }
+      // --------------------------------------------------------
 
       bool success = false;
       List<Map<String, dynamic>> chunkBlocks = [];
