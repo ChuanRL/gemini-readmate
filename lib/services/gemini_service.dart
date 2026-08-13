@@ -266,23 +266,36 @@ class GeminiService {
     onLog?.call('🔄 [Phase 1] 巨觀尋標與密度鑑定...');
     
     final phase1Instruction = 
-      'You are an OCR and document layout parser. Analyze this raw camera photo of a book spread.\n'
-      'Find the bounding boxes for the overall pages and the specific text blocks.\n'
+      'You are an expert OCR and document layout parser. Analyze this raw camera photo of a book spread.\n'
+      'BEFORE extracting coordinates, you must analyze the layout, language, and binding direction.\n'
+      'For English, Horizontal Chinese: Read Left-to-Right (Binding: Left-to-Right). First page is Left.\n'
+      'For Vertical Chinese, Japanese: Read Top-to-Bottom, Right-to-Left (Binding: Right-to-Left). First page is Right.\n'
+      'For Arabic, Hebrew: Read Right-to-Left (Binding: Right-to-Left). First page is Right.\n'
+      'You MUST return the pages array STRICTLY ordered by the human reading sequence (Page 1 first, Page 2 second). Within each page, text_blocks MUST be ordered in the exact sequence a human would read them.\n'
       'Return EXACTLY this JSON structure:\n'
       '{\n'
       '  "model_max_x": 1000, "model_max_y": 1000, "model_min_x": 0, "model_min_y": 0, // MUST return the absolute min/max coordinate values your model uses for bounding boxes\n'
-      '  "case_type": "A",\n'
-      '  "rotation_angle": 0, // CRITICAL: What clockwise rotation angle in degrees must be applied to the image so the text becomes upright and readable? Output an integer between 0 and 359.\n'
-      '  "reading_direction": "right-to-left",\n'
-      '  "spines": [{"box": [ymin, xmin, ymax, xmax]}],\n'
+      '  "layout_analysis": {\n'
+      '    "dominant_language": "string",\n'
+      '    "text_direction": "horizontal-ltr | horizontal-rtl | vertical-rtl",\n'
+      '    "book_binding_direction": "left-to-right | right-to-left",\n'
+      '    "first_page_position_in_image": "left_side | right_side"\n'
+      '  },\n'
+      '  "text_upward_edge": "top | bottom | left | right", // CRITICAL: Look at the text in the image. Which edge of the original image does the TOP of the text point towards?\n'
       '  "pages": [\n'
-      '    { "page_side": "left", "box": [ymin, xmin, ymax, xmax] }\n'
-      '  ],\n'
-      '  "text_blocks": [\n'
-      '    { "page_side": "left", "box": [ymin, xmin, ymax, xmax] }\n'
-      '    // CRITICAL: Return MULTIPLE tight bounding boxes per page if necessary.\n'
-      '    // Enclose ONLY the text paragraphs or titles. ABSOLUTELY DO NOT enclose illustrations.\n'
-      '    // If a page has an illustration in the middle, return separate boxes for the top text and bottom text.\n'
+      '    {\n'
+      '      "reading_order": 1,\n'
+      '      "position_in_image": "left_side | right_side",\n'
+      '      "box": [ymin, xmin, ymax, xmax],\n'
+      '      "text_blocks": [\n'
+      '        {\n'
+      '          "block_sequence": 1,\n'
+      '          "box": [ymin, xmin, ymax, xmax]\n'
+      '        }\n'
+      '        // CRITICAL: Return MULTIPLE tight bounding boxes per page if necessary.\n'
+      '        // Enclose ONLY the text paragraphs or titles. ABSOLUTELY DO NOT enclose illustrations.\n'
+      '      ]\n'
+      '    }\n'
       '  ]\n'
       '}';
 
@@ -314,20 +327,20 @@ class GeminiService {
       return;
     }
 
-    String caseType = layoutJson['case_type'] ?? 'C';
-    num rotationRaw = layoutJson['rotation_angle'] ?? 0;
-    int rotation = rotationRaw.round();
-    String readingDir = layoutJson['reading_direction'] ?? 'right-to-left';
-    
+    String textUpwardEdge = layoutJson['text_upward_edge']?.toString().toLowerCase() ?? 'top';
+    int rotation = 0;
+    if (textUpwardEdge == 'bottom') rotation = 180;
+    else if (textUpwardEdge == 'right') rotation = 270;
+    else if (textUpwardEdge == 'left') rotation = 90;
+
     int modelMaxX = layoutJson['model_max_x'] ?? 1000;
     int modelMaxY = layoutJson['model_max_y'] ?? 1000;
     int modelMinX = layoutJson['model_min_x'] ?? 0;
     int modelMinY = layoutJson['model_min_y'] ?? 0;
     
-    List<dynamic> rawPages = layoutJson['pages'] ?? [];
-    List<dynamic> rawBlocks = layoutJson['text_blocks'] ?? [];
+    List<dynamic> pages = layoutJson['pages'] ?? [];
 
-    onLog?.call('🔄 [Phase 2] 本機準備裁切... (模型回報旋轉角度: $rotation 度)');
+    onLog?.call('🔄 [Phase 2] 本機準備裁切... (文字朝向邊緣: $textUpwardEdge, 將旋轉 $rotation 度)');
 
     final Uint8List imageBytes = base64Decode(base64Jpeg);
     img.Image? decodedImage = img.decodeImage(imageBytes);
@@ -342,8 +355,7 @@ class GeminiService {
 
     // 解析頁面並找出最大面積
     double maxPageArea = 0;
-    List<List<int>> validPages = [];
-    for (var p in rawPages) {
+    for (var p in pages) {
       if (p['box'] != null && p['box'].length == 4) {
         var b = p['box'];
         double area = ((b[2] - b[0]) * (b[3] - b[1])).toDouble();
@@ -351,55 +363,41 @@ class GeminiService {
       }
     }
     
-    // 篩選有效頁面 (排除太小的殘頁，保留 >= 70%)
-    for (var p in rawPages) {
+    // 依據 reading_order 排序頁面
+    pages.sort((a, b) {
+      int orderA = a['reading_order'] ?? 0;
+      int orderB = b['reading_order'] ?? 0;
+      return orderA.compareTo(orderB);
+    });
+
+    List<List<int>> modelTextBoxes = [];
+    
+    for (var p in pages) {
       if (p['box'] != null && p['box'].length == 4) {
         var b = p['box'];
         double area = ((b[2] - b[0]) * (b[3] - b[1])).toDouble();
         if (area >= maxPageArea * 0.7) {
-          validPages.add([b[0], b[1], b[2], b[3]]);
+          // 這是有效頁面，提取 text_blocks
+          List<dynamic> blocks = p['text_blocks'] ?? [];
+          // 依據 block_sequence 排序文字區塊
+          blocks.sort((a, b) {
+            int seqA = a['block_sequence'] ?? 0;
+            int seqB = b['block_sequence'] ?? 0;
+            return seqA.compareTo(seqB);
+          });
+          
+          for (var tb in blocks) {
+            if (tb['box'] != null && tb['box'].length == 4) {
+              modelTextBoxes.add(List<int>.from(tb['box']));
+            }
+          }
         }
       }
-    }
-    
-    bool isInsideValidPage(List<dynamic> tb) {
-      if (validPages.isEmpty) return true;
-      int cy = (tb[0] + tb[2]) ~/ 2;
-      int cx = (tb[1] + tb[3]) ~/ 2;
-      for (var p in validPages) {
-        if (cy >= p[0] && cy <= p[2] && cx >= p[1] && cx <= p[3]) {
-          return true;
-        }
-      }
-      return false;
-    }
-
-    List<List<int>> modelTextBoxes = [];
-    if (rawBlocks.isNotEmpty) {
-      for (var b in rawBlocks) {
-        if (b['box'] != null && b['box'].length == 4 && isInsideValidPage(b['box'])) {
-          modelTextBoxes.add([b['box'][0], b['box'][1], b['box'][2], b['box'][3]]);
-        }
-      }
-    }
-    
-    if (modelTextBoxes.isEmpty && validPages.isNotEmpty) {
-      onLog?.call('⚠️ 沒有發現有效純文字框，退回使用有效頁面框');
-      modelTextBoxes = validPages;
     }
     
     if (modelTextBoxes.isEmpty) {
         onLog?.call('⚠️ 尋標完全失敗，保留全圖');
         modelTextBoxes.add([modelMinY, modelMinX, modelMaxY, modelMaxX]);
-    }
-    
-    // 依照閱讀方向排序模型原始座標
-    if (readingDir.toLowerCase() == 'right-to-left') {
-        onLog?.call('🔄 偵測為直書排版 (右至左)，開始排序');
-        modelTextBoxes.sort((a, b) => b[1].compareTo(a[1]));
-    } else {
-        onLog?.call('🔄 偵測為橫書排版 (左至右)，開始排序');
-        modelTextBoxes.sort((a, b) => a[1].compareTo(b[1]));
     }
     
     // 實體圖片旋轉
