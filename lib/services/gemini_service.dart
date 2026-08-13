@@ -29,7 +29,10 @@ class GeminiService {
   }
 
   static Dio _createDio({void Function(String)? onLog}) {
-    final dio = Dio();
+    final dio = Dio(BaseOptions(
+      connectTimeout: const Duration(seconds: 15),
+      receiveTimeout: const Duration(seconds: 45),
+    ));
     dio.interceptors.add(
       InterceptorsWrapper(
         onRequest: (options, handler) {
@@ -203,9 +206,10 @@ class GeminiService {
       }
     }
 
-    // 3. 影像強化：利用 Gamma 與 Exposure 大幅淡化整張圖片（抹除插圖與髒汙）
-    // 適度對比 (Contrast) 拉回文字，避免極端數值導致色彩變異 (如變成螢光色)
-    img.adjustColor(cropped, gamma: 1.8, exposure: 0.15, contrast: 1.5);
+    // 1. 先灰階化 (依照使用者強烈要求，用灰階消弭彩色干擾)
+    cropped = img.grayscale(cropped);
+    // 2. 刷淡 (Gamma/Exposure) 與 增加對比 (Contrast) 拉回實體黑字
+    img.adjustColor(cropped, gamma: 1.8, exposure: 0.15, contrast: 2.5);
 
     final bytes = img.encodeJpg(cropped, quality: 90);
     return base64Encode(bytes);
@@ -285,7 +289,7 @@ class GeminiService {
     List<dynamic> rawPages = layoutJson['pages'] ?? [];
     List<dynamic> rawBlocks = layoutJson['text_blocks'] ?? [];
 
-    onLog?.call('🔄 [Phase 2] 本機準備裁切與座標轉換...');
+    onLog?.call('🔄 [Phase 2] 本機準備裁切... (模型回報旋轉角度: $rotation 度)');
 
     final Uint8List imageBytes = base64Decode(base64Jpeg);
     img.Image? decodedImage = img.decodeImage(imageBytes);
