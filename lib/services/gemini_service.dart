@@ -203,9 +203,9 @@ class GeminiService {
       }
     }
 
-    // 3. 影像強化：轉為灰階並拉高對比，抹除彩色插圖痕跡，避免模型「看圖說故事」
-    cropped = img.grayscale(cropped);
-    img.adjustColor(cropped, contrast: 2.5, exposure: 0.1);
+    // 3. 影像強化：利用 Gamma 與 Exposure 大幅淡化整張圖片（抹除插圖與髒汙）
+    // 再透過高對比 (Contrast) 將實體文字拉回來，絕不使用灰階以免髒汙變黑塊
+    img.adjustColor(cropped, gamma: 2.5, exposure: 0.25, contrast: 3.0);
 
     final bytes = img.encodeJpg(cropped, quality: 90);
     return base64Encode(bytes);
