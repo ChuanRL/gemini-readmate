@@ -301,7 +301,7 @@ class GeminiService {
     for (var p in rawPages) {
       if (p['box'] != null && p['box'].length == 4) {
         var b = p['box'];
-        double area = (b[2] - b[0]) * (b[3] - b[1]);
+        double area = ((b[2] - b[0]) * (b[3] - b[1])).toDouble();
         if (area > maxPageArea) maxPageArea = area;
       }
     }
@@ -310,7 +310,7 @@ class GeminiService {
     for (var p in rawPages) {
       if (p['box'] != null && p['box'].length == 4) {
         var b = p['box'];
-        double area = (b[2] - b[0]) * (b[3] - b[1]);
+        double area = ((b[2] - b[0]) * (b[3] - b[1])).toDouble();
         if (area >= maxPageArea * 0.7) {
           validPages.add([b[0], b[1], b[2], b[3]]);
         }

@@ -25,7 +25,7 @@ jobs:
           cache: true
           
       - name: Create Platform Folders
-        run: flutter create . --platforms android
+        run: flutter create . --platforms android --org com.chuanrl
           
       - name: Patch Android SDK versions and packaging
         run: |
@@ -85,10 +85,14 @@ jobs:
         run: flutter build apk --debug
         
       - name: Rename APK
-        run: mv build/app/outputs/flutter-apk/app-debug.apk build/app/outputs/flutter-apk/GeminiReadMate-v0.6.2.8.apk
+        run: |
+          VERSION=$(grep '^version:' pubspec.yaml | awk '{print $2}' | sed 's/+/-/g')
+          APK_NAME="GeminiReadMate-v${VERSION}.apk"
+          mv build/app/outputs/flutter-apk/app-debug.apk build/app/outputs/flutter-apk/$APK_NAME
+          echo "APK_NAME=$APK_NAME" >> $GITHUB_ENV
         
       - name: Upload APK
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v4
         with:
           name: GeminiReadMate-APK
-          path: build/app/outputs/flutter-apk/GeminiReadMate-v0.6.2.8.apk
+          path: build/app/outputs/flutter-apk/${{ env.APK_NAME }}
