@@ -203,8 +203,9 @@ class GeminiService {
       }
     }
 
-    // 3. 影像強化 (刷淡背景並拉高對比，保留色彩)
-    img.adjustColor(cropped, gamma: 1.5, contrast: 2.0, exposure: 0.1);
+    // 3. 影像強化：轉為灰階並拉高對比，抹除彩色插圖痕跡，避免模型「看圖說故事」
+    cropped = img.grayscale(cropped);
+    img.adjustColor(cropped, contrast: 2.5, exposure: 0.1);
 
     final bytes = img.encodeJpg(cropped, quality: 90);
     return base64Encode(bytes);
