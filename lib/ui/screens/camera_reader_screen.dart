@@ -87,7 +87,7 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
       final camera = cameras.first;
       _controller = CameraController(
         camera,
-        ResolutionPreset.veryHigh,
+        ResolutionPreset.max,
         enableAudio: false,
         imageFormatGroup: ImageFormatGroup.yuv420, // Android 預設，利於提取亮度
       );

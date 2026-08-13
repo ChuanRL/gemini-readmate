@@ -206,10 +206,48 @@ class GeminiService {
       }
     }
 
-    // 1. 先灰階化 (依照使用者強烈要求，用灰階消弭彩色干擾)
-    cropped = img.grayscale(cropped);
-    // 2. 刷淡 (Gamma/Exposure) 與 增加對比 (Contrast) 拉回實體黑字
-    img.adjustColor(cropped, gamma: 1.8, exposure: 0.15, contrast: 2.5);
+    // 3. 神級影像前處理 (Adobe Scan 等級)
+    
+    // 3-1. HSV 降噪 (去除高飽和度插圖)
+    for (var p in cropped) {
+      num r = p.r;
+      num g = p.g;
+      num b = p.b;
+      num maxC = math.max(r, math.max(g, b));
+      num minC = math.min(r, math.min(g, b));
+      double s = maxC == 0 ? 0 : (maxC - minC) / maxC;
+      if (s > 0.35) {
+        p.setRgb(255, 255, 255); // 高飽和度直接漂白
+      }
+    }
+
+    // 3-2. 灰階化
+    img.grayscale(cropped);
+
+    // 3-3. 快速背景估計 (降採樣 -> 模糊 -> 升採樣)
+    int smallWidth = cropped.width ~/ 4;
+    if (smallWidth == 0) smallWidth = 1;
+    var smallImage = img.copyResize(cropped, width: smallWidth);
+    var bgSmall = img.gaussianBlur(smallImage, radius: 4);
+    var backgroundMap = img.copyResize(bgSmall, width: cropped.width, height: cropped.height);
+
+    // 3-4. 背景除法與對比度截斷
+    for (int y = 0; y < cropped.height; y++) {
+      for (int x = 0; x < cropped.width; x++) {
+        num orig = cropped.getPixel(x, y).r;
+        num bg = backgroundMap.getPixel(x, y).r;
+        
+        if (bg == 0) bg = 1; 
+        
+        num result = (orig / bg) * 255.0;
+        
+        // 對比度截斷 (Clipping) 強化黑字，消除殘留髒點
+        if (result > 180) result = 255;
+        else if (result < 100) result = 0;
+        
+        cropped.setPixelRgba(x, y, result, result, result, 255);
+      }
+    }
 
     final bytes = img.encodeJpg(cropped, quality: 90);
     return base64Encode(bytes);
