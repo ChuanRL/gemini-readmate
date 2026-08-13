@@ -230,7 +230,7 @@ class GeminiService {
       '{\n'
       '  "model_max_x": 1000, "model_max_y": 1000, "model_min_x": 0, "model_min_y": 0, // MUST return the absolute min/max coordinate values your model uses for bounding boxes\n'
       '  "case_type": "A",\n'
-      '  "rotation_angle": 90, // CRITICAL: What clockwise rotation angle (0, 90, 180, or 270) must be applied to the image so the text becomes upright and readable?\n'
+      '  "rotation_angle": 45, // CRITICAL: What exact rotation angle in degrees (e.g., 42, -15, 180) must be applied to the image so the text becomes upright and readable? Do not limit to multiples of 90, output the closest integer.\n'
       '  "reading_direction": "right-to-left",\n'
       '  "spines": [{"box": [ymin, xmin, ymax, xmax]}],\n'
       '  "pages": [\n'

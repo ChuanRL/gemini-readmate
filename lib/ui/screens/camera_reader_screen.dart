@@ -313,7 +313,7 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
   /// 啟動管線化邊下邊播 (Pipelined Chunking)
   void _startPipelinedPlayback(String apiKey, List<Map<String, dynamic>> blocks) {
     _chunks.clear();
-    List<int> chunkSizes = [1, 1, 2, 2, 3, 3, 4, 5];
+    List<int> chunkSizes = [2, 5, 12, 30, 70];
     int sizeIdx = 0;
 
     for (int i = 0; i < blocks.length; i++) {
@@ -373,6 +373,11 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
     try {
       // 尋找下一個尚未下載的 chunk
       for (int i = 0; i < _chunks.length; i++) {
+        if (_state == ReaderState.paused) {
+           _addDebugLog('⏸️ 暫停狀態，停止預載背景佇列');
+           break;
+        }
+
         final chunk = _chunks[i];
         if (!chunk.isReady && !chunk.isFetching && !chunk.isError) {
           chunk.isFetching = true;
@@ -425,9 +430,8 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
             _addDebugLog('❌ Chunk ${i + 1} 下載失敗: $e');
           }
           
-          // ⚠️ 關鍵：一次只載「一個」 Chunk 就 break，把 Rate Limit 扣打留著！
-          // 下一個 Chunk 會由 _playNextChunk 觸發
-          break;
+          // 為了避免短時間內連發請求觸發 429 Rate Limit，每個 Chunk 之間給予 3 秒的緩衝
+          await Future.delayed(const Duration(seconds: 3));
         }
       }
     } finally {
@@ -452,13 +456,7 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
       
       await _audioPlayer.play(DeviceFileSource(nextChunk.audioFilePath!));
       
-      // ⚠️ 播放觸發預載 (Play-Triggered Prefetch)
-      // 在開始播放這一塊的時候，才去抓下一塊，創造 Natural Gap！
-      StorageService.getApiKey().then((apiKey) {
-        if (apiKey != null) {
-          _prefetchNextChunks(apiKey);
-        }
-      });
+      // (預載佇列已改為背景持續運行，此處不再需要主動觸發 prefetch)
     } else if (nextChunk.isError) {
       _addDebugLog('⚠️ 跳過錯誤的 Chunk ${nextChunkIndex + 1}');
       _currentPlayingIndex = nextChunkIndex;
@@ -479,6 +477,11 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
         // 如果是在等待下載中被暫停，恢復時嘗試播放下一個就緒的 Chunk
         _playNextChunk();
       }
+      
+      // 恢復背景預載佇列
+      StorageService.getApiKey().then((apiKey) {
+        if (apiKey != null) _prefetchNextChunks(apiKey);
+      });
     } else {
       await _audioPlayer.pause();
       setState(() => _state = ReaderState.paused);
