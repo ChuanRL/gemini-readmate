@@ -206,9 +206,9 @@ class GeminiService {
       }
     }
 
-    // 3. 神級影像前處理 (Adobe Scan 等級)
+    // 3. 神級影像前處理 (Adobe Scan 等級 + OCR 斷筆救星)
     
-    // 3-1. HSV 降噪 (去除高飽和度插圖)
+    // 3-1. HSV 降噪與【暗部保護】(去除高飽和度插圖，保護邊緣色散)
     for (var p in cropped) {
       num r = p.r;
       num g = p.g;
@@ -216,40 +216,68 @@ class GeminiService {
       num maxC = math.max(r, math.max(g, b));
       num minC = math.min(r, math.min(g, b));
       double s = maxC == 0 ? 0 : (maxC - minC) / maxC;
-      if (s > 0.35) {
-        p.setRgb(255, 255, 255); // 高飽和度直接漂白
+      num v = maxC; // HSV 的 V 即為 RGB 的最大值
+      
+      // 飽和度高且不是暗色的才當作插圖漂白
+      if (s > 0.35 && v > 120) {
+        p.setRgb(255, 255, 255); 
       }
     }
 
     // 3-2. 灰階化
-    img.grayscale(cropped);
+    var grayImage = img.grayscale(cropped);
 
     // 3-3. 快速背景估計 (降採樣 -> 模糊 -> 升採樣)
-    int smallWidth = cropped.width ~/ 4;
+    int smallWidth = grayImage.width ~/ 4;
     if (smallWidth == 0) smallWidth = 1;
-    var smallImage = img.copyResize(cropped, width: smallWidth);
+    var smallImage = img.copyResize(grayImage, width: smallWidth);
     var bgSmall = img.gaussianBlur(smallImage, radius: 4);
-    var backgroundMap = img.copyResize(bgSmall, width: cropped.width, height: cropped.height);
+    var backgroundMap = img.copyResize(bgSmall, width: grayImage.width, height: grayImage.height);
 
-    // 3-4. 背景除法與對比度截斷
-    for (int y = 0; y < cropped.height; y++) {
-      for (int x = 0; x < cropped.width; x++) {
-        num orig = cropped.getPixel(x, y).r;
-        num bg = backgroundMap.getPixel(x, y).r;
+    // 3-4. 背景除法與【柔和截斷】
+    for (int y = 0; y < grayImage.height; y++) {
+      for (int x = 0; x < grayImage.width; x++) {
+        num orig = grayImage.getPixel(x, y).r;
         
+        // 提亮背景，防止光暈反噬吃掉細筆劃
+        num bg = backgroundMap.getPixel(x, y).r + 30; 
+        if (bg > 255) bg = 255;
         if (bg == 0) bg = 1; 
         
         num result = (orig / bg) * 255.0;
         
-        // 對比度截斷 (Clipping) 強化黑字，消除殘留髒點
-        if (result > 180) result = 255;
-        else if (result < 100) result = 0;
+        // 放寬截斷條件，保留過渡邊緣
+        if (result > 190) { 
+          result = 255;
+        } else if (result < 120) { 
+          result = 0;
+        }
         
-        cropped.setPixelRgba(x, y, result, result, result, 255);
+        grayImage.setPixelRgba(x, y, result, result, result, 255);
       }
     }
 
-    final bytes = img.encodeJpg(cropped, quality: 90);
+    // 3-5. 【關鍵 OCR 救星】：字體加粗 (黑點擴張 / 最小值濾波 / Erosion)
+    var finalImage = grayImage.clone();
+    for (int y = 1; y < grayImage.height - 1; y++) {
+      for (int x = 1; x < grayImage.width - 1; x++) {
+        // 只要當前像素不是純白，我們就檢查它周圍
+        if (grayImage.getPixel(x, y).r > 0) {
+          // 取得周圍十字形 4 個像素的值
+          num top = grayImage.getPixel(x, y - 1).r;
+          num bottom = grayImage.getPixel(x, y + 1).r;
+          num left = grayImage.getPixel(x - 1, y).r;
+          num right = grayImage.getPixel(x + 1, y).r;
+          
+          // 如果周圍有任何一個像素是純黑色 (0)，就把當前像素也染黑
+          if (top == 0 || bottom == 0 || left == 0 || right == 0) {
+             finalImage.setPixelRgba(x, y, 0, 0, 0, 255);
+          }
+        }
+      }
+    }
+
+    final bytes = img.encodeJpg(finalImage, quality: 90);
     return base64Encode(bytes);
   }
 
