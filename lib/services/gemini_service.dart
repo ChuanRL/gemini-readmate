@@ -2,9 +2,8 @@ import 'dart:convert';
 import 'dart:typed_data';
 import 'dart:async';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math' as math;
-import 'dart:typed_data';
-import 'dart:async';
 import 'package:dio/dio.dart';
 import 'package:image/image.dart' as img;
 import 'storage_service.dart';
@@ -182,103 +181,132 @@ class GeminiService {
     return chunks;
   }
 
-  static String _processImageChunk(img.Image rotatedImage, List<int> box) {
-    int padding = 25;
-    int ymin = (box[0] - padding).clamp(0, rotatedImage.height);
-    int xmin = (box[1] - padding).clamp(0, rotatedImage.width);
-    int ymax = (box[2] + padding).clamp(0, rotatedImage.height);
-    int xmax = (box[3] + padding).clamp(0, rotatedImage.width);
+  static List<String> _processAllChunksInIsolate(Map<String, dynamic> args) {
+    final Uint8List imageBytes = args['imageBytes'];
+    final List<List<int>> boxes = args['boxes'];
+    final int rotation = args['rotation'];
+    final int modelMinY = args['modelMinY'];
+    final int modelMinX = args['modelMinX'];
+    final int modelMaxY = args['modelMaxY'];
+    final int modelMaxX = args['modelMaxX'];
 
-    int w = xmax - xmin;
-    int h = ymax - ymin;
-    if (w <= 0 || h <= 0) return ""; 
+    // 1. 在背景 Isolate 解碼原圖 (避免卡死 Main Thread)
+    img.Image? decodedImage = img.decodeImage(imageBytes);
+    if (decodedImage == null) return [];
 
-    // 1. 裁切 (直接從已轉正的影像裁切)
-    img.Image cropped = img.copyCrop(rotatedImage, x: xmin, y: ymin, width: w, height: h);
-
-    // 2. 限制最大邊長 1920 (保留高畫質以利精準 OCR)
-    const int maxDimension = 1920;
-    if (cropped.width > maxDimension || cropped.height > maxDimension) {
-      if (cropped.width > cropped.height) {
-        cropped = img.copyResize(cropped, width: maxDimension);
-      } else {
-        cropped = img.copyResize(cropped, height: maxDimension);
-      }
-    }
-
-    // 3. 神級影像前處理 (Adobe Scan 等級 + OCR 斷筆救星)
+    int origW = decodedImage.width;
+    int origH = decodedImage.height;
     
-    // 3-1. HSV 降噪與【暗部保護】(去除高飽和度插圖，保護邊緣色散)
-    for (var p in cropped) {
-      num r = p.r;
-      num g = p.g;
-      num b = p.b;
-      num maxC = math.max(r, math.max(g, b));
-      num minC = math.min(r, math.min(g, b));
-      double s = maxC == 0 ? 0 : (maxC - minC) / maxC;
-      num v = maxC; // HSV 的 V 即為 RGB 的最大值
+    double scaleX = origW / (modelMaxX - modelMinX > 0 ? modelMaxX - modelMinX : 1000);
+    double scaleY = origH / (modelMaxY - modelMinY > 0 ? modelMaxY - modelMinY : 1000);
+
+    List<String> chunkBase64List = [];
+    
+    for (var box in boxes) {
+      // 2. 將模型回傳的未旋轉座標，映射回原始影像真實像素
+      int ymin = ((box[0] - modelMinY) * scaleY).toInt();
+      int xmin = ((box[1] - modelMinX) * scaleX).toInt();
+      int ymax = ((box[2] - modelMinY) * scaleY).toInt();
+      int xmax = ((box[3] - modelMinX) * scaleX).toInt();
       
-      // 飽和度高且不是暗色的才當作插圖漂白
-      if (s > 0.35 && v > 120) {
-        p.setRgb(255, 255, 255); 
+      int padding = 25;
+      ymin = (ymin - padding).clamp(0, decodedImage.height);
+      xmin = (xmin - padding).clamp(0, decodedImage.width);
+      ymax = (ymax + padding).clamp(0, decodedImage.height);
+      xmax = (xmax + padding).clamp(0, decodedImage.width);
+
+      int w = xmax - xmin;
+      int h = ymax - ymin;
+      if (w <= 0 || h <= 0) continue;
+
+      // 3. 先裁切！(直接從 12MP 或 50MP 的未旋轉原圖中，裁切出這小塊文字區域)
+      img.Image cropped = img.copyCrop(decodedImage, x: xmin, y: ymin, width: w, height: h);
+
+      // 4. 後旋轉！只針對裁切出來的小圖 (< 1MB) 進行轉正，徹底解決 OOM
+      if (rotation != 0) {
+        cropped = img.copyRotate(cropped, angle: rotation);
       }
-    }
 
-    // 3-2. 灰階化
-    var grayImage = img.grayscale(cropped);
-
-    // 3-3. 快速背景估計 (降採樣 -> 模糊 -> 升採樣)
-    int smallWidth = grayImage.width ~/ 4;
-    if (smallWidth == 0) smallWidth = 1;
-    var smallImage = img.copyResize(grayImage, width: smallWidth);
-    var bgSmall = img.gaussianBlur(smallImage, radius: 4);
-    var backgroundMap = img.copyResize(bgSmall, width: grayImage.width, height: grayImage.height);
-
-    // 3-4. 背景除法與【柔和截斷】
-    for (int y = 0; y < grayImage.height; y++) {
-      for (int x = 0; x < grayImage.width; x++) {
-        num orig = grayImage.getPixel(x, y).r;
-        
-        // 提亮背景，防止光暈反噬吃掉細筆劃
-        num bg = backgroundMap.getPixel(x, y).r + 30; 
-        if (bg > 255) bg = 255;
-        if (bg == 0) bg = 1; 
-        
-        num result = (orig / bg) * 255.0;
-        
-        // 放寬截斷條件，保留過渡邊緣
-        if (result > 190) { 
-          result = 255;
-        } else if (result < 120) { 
-          result = 0;
+      // 5. 限制最大邊長 1920 (保留高畫質以利精準 OCR)
+      const int maxDimension = 1920;
+      if (cropped.width > maxDimension || cropped.height > maxDimension) {
+        if (cropped.width > cropped.height) {
+          cropped = img.copyResize(cropped, width: maxDimension);
+        } else {
+          cropped = img.copyResize(cropped, height: maxDimension);
         }
-        
-        grayImage.setPixelRgba(x, y, result, result, result, 255);
       }
-    }
 
-    // 3-5. 【關鍵 OCR 救星】：字體加粗 (黑點擴張 / 最小值濾波 / Erosion)
-    var finalImage = grayImage.clone();
-    for (int y = 1; y < grayImage.height - 1; y++) {
-      for (int x = 1; x < grayImage.width - 1; x++) {
-        // 只要當前像素不是純白，我們就檢查它周圍
-        if (grayImage.getPixel(x, y).r > 0) {
-          // 取得周圍十字形 4 個像素的值
-          num top = grayImage.getPixel(x, y - 1).r;
-          num bottom = grayImage.getPixel(x, y + 1).r;
-          num left = grayImage.getPixel(x - 1, y).r;
-          num right = grayImage.getPixel(x + 1, y).r;
+      // 6. 神級影像前處理 (Adobe Scan 等級 + OCR 斷筆救星)
+      
+      // 6-1. HSV 降噪與【暗部保護】
+      for (var p in cropped) {
+        num r = p.r;
+        num g = p.g;
+        num b = p.b;
+        num maxC = math.max(r, math.max(g, b));
+        num minC = math.min(r, math.min(g, b));
+        double s = maxC == 0 ? 0 : (maxC - minC) / maxC;
+        num v = maxC; 
+        
+        if (s > 0.35 && v > 120) {
+          p.setRgb(255, 255, 255); 
+        }
+      }
+
+      // 6-2. 灰階化
+      var grayImage = img.grayscale(cropped);
+
+      // 6-3. 快速背景估計
+      int smallWidth = grayImage.width ~/ 4;
+      if (smallWidth == 0) smallWidth = 1;
+      var smallImage = img.copyResize(grayImage, width: smallWidth);
+      var bgSmall = img.gaussianBlur(smallImage, radius: 4);
+      var backgroundMap = img.copyResize(bgSmall, width: grayImage.width, height: grayImage.height);
+
+      // 6-4. 背景除法與【柔和截斷】
+      for (int y = 0; y < grayImage.height; y++) {
+        for (int x = 0; x < grayImage.width; x++) {
+          num orig = grayImage.getPixel(x, y).r;
           
-          // 如果周圍有任何一個像素是純黑色 (0)，就把當前像素也染黑
-          if (top == 0 || bottom == 0 || left == 0 || right == 0) {
-             finalImage.setPixelRgba(x, y, 0, 0, 0, 255);
+          num bg = backgroundMap.getPixel(x, y).r + 30; // 提亮背景防光暈
+          if (bg > 255) bg = 255;
+          if (bg == 0) bg = 1; 
+          
+          num result = (orig / bg) * 255.0;
+          
+          if (result > 190) { 
+            result = 255;
+          } else if (result < 120) { 
+            result = 0;
+          }
+          
+          grayImage.setPixelRgba(x, y, result, result, result, 255);
+        }
+      }
+
+      // 6-5. 【關鍵 OCR 救星】：字體加粗 (黑點擴張)
+      var finalImage = grayImage.clone();
+      for (int y = 1; y < grayImage.height - 1; y++) {
+        for (int x = 1; x < grayImage.width - 1; x++) {
+          if (grayImage.getPixel(x, y).r > 0) {
+            num top = grayImage.getPixel(x, y - 1).r;
+            num bottom = grayImage.getPixel(x, y + 1).r;
+            num left = grayImage.getPixel(x - 1, y).r;
+            num right = grayImage.getPixel(x + 1, y).r;
+            
+            if (top == 0 || bottom == 0 || left == 0 || right == 0) {
+               finalImage.setPixelRgba(x, y, 0, 0, 0, 255);
+            }
           }
         }
       }
-    }
 
-    final bytes = img.encodeJpg(finalImage, quality: 90);
-    return base64Encode(bytes);
+      final bytes = img.encodeJpg(finalImage, quality: 90);
+      chunkBase64List.add(base64Encode(bytes));
+    }
+    
+    return chunkBase64List;
   }
 
   static Stream<Map<String, dynamic>> extractTextFromImageStream({
@@ -370,129 +398,32 @@ class GeminiService {
 
     onLog?.call('🔄 [Phase 2] 本機準備裁切... (文字朝向邊緣: $textUpwardEdge, 將旋轉 $rotation 度)');
 
-    final Uint8List imageBytes = base64Decode(base64Jpeg);
-    img.Image? decodedImage = img.decodeImage(imageBytes);
-    if (decodedImage == null) return;
-    
-    // 不轉正！使用相機最原始的解析度
-    int origH = decodedImage.height;
-    int origW = decodedImage.width;
-    
-    double scaleX = origW / (modelMaxX - modelMinX > 0 ? modelMaxX - modelMinX : 1000);
-    double scaleY = origH / (modelMaxY - modelMinY > 0 ? modelMaxY - modelMinY : 1000);
+    onLog?.call('🔄 [Phase 2] 背景執行緒裁切與影像處理中... (防卡頓，將旋轉 $rotation 度)');
 
-    // 解析頁面並找出最大面積
-    double maxPageArea = 0;
-    for (var p in pages) {
-      if (p['box'] != null && p['box'].length == 4) {
-        var b = p['box'];
-        double area = ((b[2] - b[0]) * (b[3] - b[1])).toDouble();
-        if (area > maxPageArea) maxPageArea = area;
-      }
-    }
-    
-    // 依據 reading_order 排序頁面
-    pages.sort((a, b) {
-      int orderA = a['reading_order'] ?? 0;
-      int orderB = b['reading_order'] ?? 0;
-      return orderA.compareTo(orderB);
-    });
+    // 將所有繁重的影像處理丟給背景 Isolate，確保主執行緒 UI 絲滑順暢
+    List<String> processedChunks = await Isolate.run(() => _processAllChunksInIsolate({
+      'imageBytes': base64Decode(base64Jpeg),
+      'boxes': modelTextBoxes,
+      'rotation': rotation,
+      'modelMinY': modelMinY,
+      'modelMinX': modelMinX,
+      'modelMaxY': modelMaxY,
+      'modelMaxX': modelMaxX,
+    }));
 
-    List<List<int>> modelTextBoxes = [];
-    
-    for (var p in pages) {
-      if (p['box'] != null && p['box'].length == 4) {
-        var b = p['box'];
-        double area = ((b[2] - b[0]) * (b[3] - b[1])).toDouble();
-        if (area >= maxPageArea * 0.7) {
-          // 這是有效頁面，提取 text_blocks
-          List<dynamic> blocks = p['text_blocks'] ?? [];
-          // 依據 block_sequence 排序文字區塊
-          blocks.sort((a, b) {
-            int seqA = a['block_sequence'] ?? 0;
-            int seqB = b['block_sequence'] ?? 0;
-            return seqA.compareTo(seqB);
-          });
-          
-          for (var tb in blocks) {
-            if (tb['box'] != null && tb['box'].length == 4) {
-              modelTextBoxes.add(List<int>.from(tb['box']));
-            }
-          }
-        }
-      }
-    }
-    
-    if (modelTextBoxes.isEmpty) {
-        onLog?.call('⚠️ 尋標完全失敗，保留全圖');
-        modelTextBoxes.add([modelMinY, modelMinX, modelMaxY, modelMaxX]);
-    }
-    
-    // 實體圖片旋轉
-    img.Image rotatedImage = rotation != 0 ? img.copyRotate(decodedImage, angle: rotation) : decodedImage;
-    int rotW = rotatedImage.width;
-    int rotH = rotatedImage.height;
-
-    double rad = rotation * math.pi / 180.0;
-    double cosA = math.cos(rad);
-    double sinA = math.sin(rad);
-    
-    double cxOrig = origW / 2.0;
-    double cyOrig = origH / 2.0;
-    double cxRot = rotW / 2.0;
-    double cyRot = rotH / 2.0;
-
-    List<int> transformAndRotateBox(List<int> box) {
-      // 1. 映射回原始真實像素
-      int ymin = ((box[0] - modelMinY) * scaleY).toInt();
-      int xmin = ((box[1] - modelMinX) * scaleX).toInt();
-      int ymax = ((box[2] - modelMinY) * scaleY).toInt();
-      int xmax = ((box[3] - modelMinX) * scaleX).toInt();
-      
-      if (rotation == 0) return [ymin, xmin, ymax, xmax];
-
-      // 2. 繞中心點旋轉座標
-      List<math.Point<double>> corners = [
-        math.Point<double>(xmin.toDouble(), ymin.toDouble()),
-        math.Point<double>(xmax.toDouble(), ymin.toDouble()),
-        math.Point<double>(xmax.toDouble(), ymax.toDouble()),
-        math.Point<double>(xmin.toDouble(), ymax.toDouble()),
-      ];
-      
-      double minX = double.infinity, minY = double.infinity;
-      double maxX = double.negativeInfinity, maxY = double.negativeInfinity;
-      
-      for (var p in corners) {
-        double dx = p.x - cxOrig;
-        double dy = p.y - cyOrig;
-        double nx = dx * cosA - dy * sinA;
-        double ny = dx * sinA + dy * cosA;
-        double finalX = nx + cxRot;
-        double finalY = ny + cyRot;
-        
-        if (finalX < minX) minX = finalX;
-        if (finalX > maxX) maxX = finalX;
-        if (finalY < minY) minY = finalY;
-        if (finalY > maxY) maxY = finalY;
-      }
-      return [minY.toInt(), minX.toInt(), maxY.toInt(), maxX.toInt()];
-    }
-    
-    List<List<int>> finalTextBoxes = modelTextBoxes.map(transformAndRotateBox).toList();
-
-    onLog?.call('🚀 [Phase 3] 啟動異步 OCR 佇列，共 ${finalTextBoxes.length} 塊');
+    onLog?.call('🚀 [Phase 3] 啟動異步 OCR 佇列，共 ${processedChunks.length} 塊');
     
     final String systemInstruction = '你是嚴格的OCR，只將文字、標點符號辨識出來，如果是標題請用{title}標記。沒有文字請輸出「沒有找到文字喔」。';
 
-    for (int i = 0; i < finalTextBoxes.length; i++) {
+    for (int i = 0; i < processedChunks.length; i++) {
       if (i > 0) {
         onLog?.call('⏳ 節流保護 (Rate Limiting)，等待 5 秒...');
         await Future.delayed(const Duration(seconds: 5));
       }
 
-      onLog?.call('▶️ 處理 Chunk ${i + 1} / ${finalTextBoxes.length}');
+      onLog?.call('▶️ 處理 Chunk ${i + 1} / ${processedChunks.length}');
       
-      String chunkBase64 = _processImageChunk(rotatedImage, finalTextBoxes[i]);
+      String chunkBase64 = processedChunks[i];
       if (chunkBase64.isEmpty) continue;
 
       // --- 偵錯用：將送給 OCR 的圖片儲存到 Download/unupload ---
@@ -559,7 +490,7 @@ class GeminiService {
           'isBook': true,
           'blocks': chunkBlocks,
           'chunkIndex': i,
-          'totalChunks': finalTextBoxes.length
+          'totalChunks': processedChunks.length
         };
       }
     }
