@@ -236,8 +236,9 @@ class GeminiService {
       '  ],\n'
       '  "text_blocks": [\n'
       '    { "page_side": "left", "box": [ymin, xmin, ymax, xmax] }\n'
-      '    // CRITICAL: Return exactly ONE single box per page that tightly encloses ALL text on that page, INCLUDING the story title AND the main paragraphs.\n'
-      '    // EXCLUDE illustrations, page numbers, and desk mat.\n'
+      '    // CRITICAL: Return MULTIPLE tight bounding boxes per page if necessary.\n'
+      '    // Enclose ONLY the text paragraphs or titles. ABSOLUTELY DO NOT enclose illustrations.\n'
+      '    // If a page has an illustration in the middle, return separate boxes for the top text and bottom text.\n'
       '  ]\n'
       '}';
 
@@ -512,7 +513,7 @@ class GeminiService {
     return result.toBytes();
   }
 
-  /// TTS: 2-5-12-30 漸進式分段與停頓注入 (支援 TITLE 與書脊交界)
+  /// TTS: 單純將文字轉為語音 (由外部控制分段與 JIT)
   static Future<void> generateAudioFromBlocks({
     required String apiKey,
     required List<Map<String, dynamic>> blocks,
@@ -524,129 +525,91 @@ class GeminiService {
     final dio = _createDio(onLog: onLog);
     final userCustomPrompt = StorageService.getPrompt().trim();
     
-    // 1. 將 blocks 轉換為句子陣列，並注入停頓標記
+    // 1. 組合這一個 Chunk 的文字
     List<String> sentences = [];
     for (int i = 0; i < blocks.length; i++) {
       final block = blocks[i];
       final text = block['text'] as String? ?? '';
       if (text.isEmpty || text.contains('讀取失敗')) continue;
-
-      if (block['block_type'] == 'TITLE') {
-        sentences.add(text + '...'); // TITLE 後停頓縮短
-      } else {
-        // 將故事文本依據標點符號切分成句子
-        final splitted = text.split(RegExp(r'(?<=[。！？!?\n]+)'));
-        sentences.addAll(splitted.where((s) => s.trim().isNotEmpty));
-      }
-      // 書脊處(或不同區塊交界處)的停頓
-      if (i < blocks.length - 1) {
-        sentences.add('...'); // 停頓縮短
+      sentences.add(text);
+      if (block['block_type'] == 'TITLE' || i < blocks.length - 1) {
+        sentences.add('...'); // 停頓標記
       }
     }
 
     if (sentences.isEmpty) return;
+    String chunkText = sentences.join(' ');
+    if (chunkText.trim().replaceAll('.', '').isEmpty) return;
 
-    // 2. 2-5-12-30 分段發送
-    final chunkLimits = [2, 5, 12, 30];
-    int currentLimitIdx = 0;
-    int processedCount = 0;
-
-    while (processedCount < sentences.length) {
-      int limit = chunkLimits[currentLimitIdx];
-      int endIndex = (processedCount + limit < sentences.length) 
-          ? processedCount + limit 
-          : sentences.length;
-          
-      String chunkText = sentences.sublist(processedCount, endIndex).join(' ');
-      processedCount = endIndex;
-      if (currentLimitIdx < chunkLimits.length - 1) {
-        currentLimitIdx++;
-      }
-
-      if (chunkText.trim().replaceAll('.', '').isEmpty) continue;
-
-      final dynamicPrompt = "請遵守以下客製化要求：\n$userCustomPrompt\n\n要朗讀的文字如下（請直接以原文語言朗讀，遇到 ...... 請停頓）：\n$chunkText";
-      final requestPayload = {
-        "contents": [
-          {"role": "user", "parts": [{"text": dynamicPrompt}]}
-        ],
-        "generationConfig": {
-          "responseModalities": ["AUDIO"],
-          "speechConfig": {
-            "voiceConfig": {
-              "prebuiltVoiceConfig": {
-                "voiceName": "Puck"
-              }
+    final dynamicPrompt = "請遵守以下客製化要求：\n$userCustomPrompt\n\n要朗讀的文字如下（請直接以原文語言朗讀，遇到 ...... 請停頓）：\n$chunkText";
+    final requestPayload = {
+      "contents": [
+        {"role": "user", "parts": [{"text": dynamicPrompt}]}
+      ],
+      "generationConfig": {
+        "responseModalities": ["AUDIO"],
+        "speechConfig": {
+          "voiceConfig": {
+            "prebuiltVoiceConfig": {
+              "voiceName": "Puck"
             }
           }
         }
-      };
+      }
+    };
 
-      bool chunkSuccess = false;
-      final baseUrl = _getBaseUrl();
-      
-      for (int m = 0; m < topModels.length; m++) {
-        final modelName = topModels[m];
-        try {
-          final url = Uri.parse('$baseUrl/models/$modelName:generateContent?key=$apiKey');
-          final response = await dio.post(url.toString(), cancelToken: _cancelToken, data: requestPayload);
-          
-          final data = response.data as Map<String, dynamic>;
-          final candidates = data['candidates'] as List<dynamic>?;
-          if (candidates == null || candidates.isEmpty) throw Exception('API 回傳格式錯誤 (candidates 為空)');
-          
-          final content = candidates[0]['content'];
-          if (content == null) {
-            final finishReason = candidates[0]['finishReason'];
-            throw Exception('被 API 拒絕生成 (FinishReason: $finishReason)');
-          }
-          
-          final parts = content['parts'] as List<dynamic>?;
-          if (parts == null || parts.isEmpty) throw Exception('API 回傳格式錯誤 (parts 為空)');
+    bool chunkSuccess = false;
+    final baseUrl = _getBaseUrl();
+    
+    for (int m = 0; m < topModels.length; m++) {
+      final modelName = topModels[m];
+      try {
+        final url = Uri.parse('$baseUrl/models/$modelName:generateContent?key=$apiKey');
+        final response = await dio.post(url.toString(), cancelToken: _cancelToken, data: requestPayload);
+        
+        final data = response.data as Map<String, dynamic>;
+        final candidates = data['candidates'] as List<dynamic>?;
+        if (candidates == null || candidates.isEmpty) throw Exception('API 回傳格式錯誤 (candidates 為空)');
+        
+        final content = candidates[0]['content'];
+        if (content == null) {
+          final finishReason = candidates[0]['finishReason'];
+          throw Exception('被 API 拒絕生成 (FinishReason: $finishReason)');
+        }
+        
+        final parts = content['parts'] as List<dynamic>?;
+        if (parts == null || parts.isEmpty) throw Exception('API 回傳格式錯誤 (parts 為空)');
 
-          bool audioFound = false;
-          for (var part in parts) {
-            if (part['inlineData'] != null && part['inlineData']['data'] != null) {
-              final base64Data = part['inlineData']['data'] as String;
-              final audioBytes = base64Decode(base64Data);
-              
-              // 轉換 RAW PCM 為 WAV
-              final wavBytes = _addWavHeader(audioBytes, 24000, 1, 16);
-              onAudioReceived(wavBytes, 'audio/wav');
-              
-              // JIT Buffer 模擬播放等待，確保不會過快發送請求
-              double estDuration = audioBytes.length / (24000.0 * 2.0);
-              if (estDuration < 2.0) estDuration = 2.0;
-              
-              if (processedCount < sentences.length) {
-                double sleepTime = estDuration - 2.0;
-                if (sleepTime > 0) {
-                  onLog?.call('⏳ [JIT Buffer] 模擬播放中，等待 ${sleepTime.toStringAsFixed(2)} 秒後啟動下一個 Chunk...');
-                  await Future.delayed(Duration(milliseconds: (sleepTime * 1000).toInt()));
-                }
-              }
-              audioFound = true;
-              break;
-            }
-          }
-          
-          if (!audioFound) {
-            throw Exception('API 沒有回傳音訊，可能是回傳了純文字。');
-          }
-          
-          chunkSuccess = true;
-          break; // 成功，跳出模型降級迴圈
-        } catch (e) {
-          onLog?.call('⚠️ 模型 $modelName 語音生成失敗: $e');
-          if (m < topModels.length - 1) {
-            onLog?.call('🔄 自動降級，切換至備援模型: ${topModels[m + 1]}');
+        bool audioFound = false;
+        for (var part in parts) {
+          if (part['inlineData'] != null && part['inlineData']['data'] != null) {
+            final base64Data = part['inlineData']['data'] as String;
+            final audioBytes = base64Decode(base64Data);
+            
+            // 轉換 RAW PCM 為 WAV
+            final wavBytes = _addWavHeader(audioBytes, 24000, 1, 16);
+            onAudioReceived(wavBytes, 'audio/wav');
+            audioFound = true;
+            break;
           }
         }
+        
+        if (!audioFound) {
+          throw Exception('API 沒有回傳音訊，可能是回傳了純文字。');
+        }
+        
+        chunkSuccess = true;
+        break; // 成功，跳出模型降級迴圈
+      } catch (e) {
+        onLog?.call('⚠️ 模型 $modelName 語音生成失敗: $e');
+        if (m < topModels.length - 1) {
+          onLog?.call('🔄 自動降級，切換至備援模型: ${topModels[m + 1]}');
+        }
       }
-      
-      if (!chunkSuccess) {
-        onLog?.call('❌ TTS Chunk 所有可用模型皆失敗，跳過此段落');
-      }
+    }
+    
+    if (!chunkSuccess) {
+      onLog?.call('❌ TTS 所有可用模型皆失敗');
     }
   }
 
