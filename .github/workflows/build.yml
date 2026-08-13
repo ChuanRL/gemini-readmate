@@ -92,7 +92,7 @@ jobs:
           echo "APK_NAME=$APK_NAME" >> $GITHUB_ENV
         
       - name: Upload APK
-        uses: actions/upload-artifact@v4.4.0
+        uses: actions/upload-artifact@v7
         with:
           name: GeminiReadMate-APK
           path: build/app/outputs/flutter-apk/${{ env.APK_NAME }}
