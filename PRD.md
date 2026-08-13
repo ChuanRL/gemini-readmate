@@ -35,8 +35,9 @@
         *   **OCR**：重罰 `pro` (-5000分) 以防榨乾配額；重賞 `lite` (+600分) 因為 Lite 模型較不易對殘缺頁面產生嚴重幻覺；`flash` (+100分)。
         *   **TTS**：包含 `tts` 專屬字眼絕對優先 (+5000)；`live` 或 `voice` 字眼次優 (+2000)；`flash` 墊底 (+100)。重罰 `pro` (-5000分)。
     *   *目標*：此演算法能確保極度精準地選出當下最適配的模型，從源頭杜絕「因算力過剩導致看圖說故事幻覺」以及語音延遲的問題。
-*   **Top-3 跨階模型降級 (Fallback Mechanism)**：
-    *   在發送 OCR 或 TTS 請求時，系統不再只針對第一名模型死磕重試，而是採取「Top 1 -> Top 2 -> Top 3」的單次切換策略。若遇到 503/403 錯誤，會自動降級並切換至次優選模型，直到前三名皆失敗才中斷。
+*   **Top-3 跨階模型動態降級 (Dynamic Fallback Mechanism)**：
+    *   在發送 OCR 或 TTS 請求時，系統**絕不寫死模型**，而是透過 `ModelSelectorService.calculateTtsScore` 算式即時選出最適配的 Top 3 名單。
+    *   採取「Top 1 -> Top 2 -> Top 3」的無縫切換策略。若遇到第一順位模型 (如 `gemini-3.1-flash-tts-preview`) 回傳無音訊 (parts為空) 或 503/403 錯誤，會自動攔截例外並瞬間切換至次優選模型，直到前三名皆失敗才中斷。
 *   **兩階段 API 處理與雙 Prompt 注入機制**：
     1.  **階段一 (視覺 OCR - 萃取與除錯)**：將相機畫面送入 Gemini 進行辨識。
         *   *後台固定 Prompt*：「You are a reading assistant. Extract and read ONLY the complete text from the PRIMARY full page. IGNORE partial edge fragments or isolated words from adjacent pages. Output ONLY the extracted text. No hallucination.」
@@ -48,8 +49,13 @@
 ### 2.4 v0.5.x 核心架構演進 (核心體驗優化)
 *   **Block Isolation (獨立區塊隔離與物理彎曲過濾)**：捨棄「全頁讀取」思維，改採結構化 JSON Array。針對書本攝影邊緣的殘缺扭曲，實作 **70% 面積閥值過濾**，徹底捨棄過小的殘留邊緣。
 *   **Omnidirectional Anti-Hallucination OCR (全方位反幻覺識別)**：
-    *   解除固定角度限制，允許模型回傳**任意傾斜角度** (如 22 度) 進行精確轉正。
-    *   在送入 OCR 前，新增 **Gemini Lite 最佳化壓縮**，將圖片長寬壓縮限制在 3072 以內，減少模型運算負擔並精確控制文字清晰度。
+    為了解決手機旋轉與折頁造成的錯亂，導入嚴密的 6 步驟流水線：
+    1.  **[Step A] 原始讀取**：載入照片，不進行 EXIF 轉正，獲取相機真實原始解析度。
+    2.  **[Step B] 動態映射尋標**：將原始照片送入 Phase 1，要求模型除了標示文字框外，必須回報它所認知的 `model_max_x` 與 `model_max_y` 等最大最小座標，以及書脊與頁面資訊。
+    3.  **[Step C] 面積防呆與折頁保護**：利用書脊與頁面框計算最大頁面面積，濾除小於 70% 的殘頁，確保只截取正確區塊內的文字框。
+    4.  **[Step D & E] 單次矩陣旋轉與精準裁切**：透過模型回報的最大最小 XY 計算精準縮放比例，將模型坐標還原回原始照片像素。接著將原始照片進行一次性旋轉，並將還原的座標繞著圖片中心點進行數學矩陣運算，精確映射到轉正後的照片上進行裁切。
+    5.  **[Step F] 特殊影像強化**：禁止單純使用黑白或灰階。裁切出的文字圖片會經過特殊的色彩參數強化：提高 Gamma（整體刷淡去背）加上極高對比度（凸顯文字），完全排除插圖干擾。
+    6.  **[Step G] 極簡 OCR**：將強化後的純淨文字框送入 Phase 3，並使用「只輸出文字、不准看圖說故事」的極度受限 Prompt 逼迫模型專注辨識。
 *   **Exponential Play-Triggered Prefetch (指數型播放觸發預載)**：為避開 Free Tier API (3 RPM) 限制：
     *   將切出的句子以 **2, 5, 12, 30** 句的方式「漸進式」打包為 Chunk，兼顧首播無延遲與減少後續 API 請求數。
 *   **Smart Title Pause (智慧標題與書脊停頓)**：在 `TITLE` 標籤與 `STORY_TEXT` 交接處，以及**書脊處 (跨頁面的交界點)**，強制插入特定的停頓 (Pause) 邏輯，使合成語音更加自然不突兀。

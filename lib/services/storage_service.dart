@@ -3,7 +3,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 /// 集中管理所有本地持久化儲存：API Key (加密)、Prompt、Base URL
 class StorageService {
-  static const _secureStorage = FlutterSecureStorage();
+  static const _secureStorage = FlutterSecureStorage(
+    aOptions: AndroidOptions(encryptedSharedPreferences: true),
+  );
   static SharedPreferences? _prefs;
 
   static const _keyApiKey = 'gemini_api_key';
@@ -24,7 +26,13 @@ class StorageService {
   }
 
   static Future<String?> getApiKey() async {
-    return await _secureStorage.read(key: _keyApiKey);
+    try {
+      return await _secureStorage.read(key: _keyApiKey);
+    } catch (e) {
+      // 若遇到 Keystore 錯誤，清除資料並回傳 null
+      await _secureStorage.delete(key: _keyApiKey);
+      return null;
+    }
   }
 
   // ── 個性化 Prompt ──

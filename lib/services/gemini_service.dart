@@ -1,6 +1,9 @@
 import 'dart:convert';
 import 'dart:typed_data';
 import 'dart:async';
+import 'dart:math' as math;
+import 'dart:typed_data';
+import 'dart:async';
 import 'package:dio/dio.dart';
 import 'package:image/image.dart' as img;
 import 'storage_service.dart';
@@ -175,26 +178,21 @@ class GeminiService {
     return chunks;
   }
 
-  static String _processImageChunk(img.Image originalImage, List<int> box, int rotationAngle) {
+  static String _processImageChunk(img.Image rotatedImage, List<int> box) {
     int padding = 25;
-    int ymin = (box[0] - padding).clamp(0, originalImage.height);
-    int xmin = (box[1] - padding).clamp(0, originalImage.width);
-    int ymax = (box[2] + padding).clamp(0, originalImage.height);
-    int xmax = (box[3] + padding).clamp(0, originalImage.width);
+    int ymin = (box[0] - padding).clamp(0, rotatedImage.height);
+    int xmin = (box[1] - padding).clamp(0, rotatedImage.width);
+    int ymax = (box[2] + padding).clamp(0, rotatedImage.height);
+    int xmax = (box[3] + padding).clamp(0, rotatedImage.width);
 
     int w = xmax - xmin;
     int h = ymax - ymin;
     if (w <= 0 || h <= 0) return ""; 
 
-    // 1. 裁切 (使用原始未旋轉影像，配合還原後的真實像素座標)
-    img.Image cropped = img.copyCrop(originalImage, x: xmin, y: ymin, width: w, height: h);
+    // 1. 裁切 (直接從已轉正的影像裁切)
+    img.Image cropped = img.copyCrop(rotatedImage, x: xmin, y: ymin, width: w, height: h);
 
-    // 2. 轉正 (支援任意角度)
-    if (rotationAngle != 0) {
-      cropped = img.copyRotate(cropped, angle: rotationAngle);
-    }
-
-    // 3. 限制最大邊長 1024 (確保只辨識目標文字)
+    // 2. 限制最大邊長 1024
     const int maxDimension = 1024;
     if (cropped.width > maxDimension || cropped.height > maxDimension) {
       if (cropped.width > cropped.height) {
@@ -204,8 +202,8 @@ class GeminiService {
       }
     }
 
-    // 4. Adobe Scan 級別光照校正與除干擾 (V10 參數)
-    img.adjustColor(cropped, gamma: 1.8, contrast: 1.8, exposure: 0.1, saturation: 0.0);
+    // 3. 影像強化 (刷淡背景並拉高對比，保留色彩)
+    img.adjustColor(cropped, gamma: 1.5, contrast: 2.0, exposure: 0.1);
 
     final bytes = img.encodeJpg(cropped, quality: 90);
     return base64Encode(bytes);
@@ -228,19 +226,17 @@ class GeminiService {
       'Find the bounding boxes for the overall pages and the specific text blocks.\n'
       'Return EXACTLY this JSON structure:\n'
       '{\n'
-      '  "full_image_box": [ymin, xmin, ymax, xmax], // MUST represent the max bounds of the entire image you see\n'
+      '  "model_max_x": 1000, "model_max_y": 1000, "model_min_x": 0, "model_min_y": 0, // MUST return the absolute min/max coordinate values your model uses for bounding boxes\n'
       '  "case_type": "A",\n'
       '  "rotation_angle": 90,\n'
-      '  "spine_x": 500,\n'
       '  "reading_direction": "right-to-left",\n'
+      '  "spines": [{"box": [ymin, xmin, ymax, xmax]}],\n'
       '  "pages": [\n'
       '    { "page_side": "left", "box": [ymin, xmin, ymax, xmax] }\n'
       '  ],\n'
       '  "text_blocks": [\n'
       '    { "page_side": "left", "box": [ymin, xmin, ymax, xmax] }\n'
       '    // CRITICAL: Return exactly ONE single box per page that tightly encloses ALL text on that page, INCLUDING the story title AND the main paragraphs.\n'
-      '    // Even if there is a gap between the title and the text, you MUST stretch the box to include BOTH.\n'
-      '    // There should be exactly ONE text_block per physical page.\n'
       '    // EXCLUDE illustrations, page numbers, and desk mat.\n'
       '  ]\n'
       '}';
@@ -274,77 +270,148 @@ class GeminiService {
     }
 
     String caseType = layoutJson['case_type'] ?? 'C';
-    int rotation = layoutJson['rotation_angle'] ?? 0;
+    num rotationRaw = layoutJson['rotation_angle'] ?? 0;
+    int rotation = rotationRaw.round();
     String readingDir = layoutJson['reading_direction'] ?? 'right-to-left';
-    List<dynamic> fullBoxRaw = layoutJson['full_image_box'] ?? [0, 0, 1000, 1000];
+    
+    int modelMaxX = layoutJson['model_max_x'] ?? 1000;
+    int modelMaxY = layoutJson['model_max_y'] ?? 1000;
+    int modelMinX = layoutJson['model_min_x'] ?? 0;
+    int modelMinY = layoutJson['model_min_y'] ?? 0;
+    
     List<dynamic> rawPages = layoutJson['pages'] ?? [];
     List<dynamic> rawBlocks = layoutJson['text_blocks'] ?? [];
 
-    onLog?.call('🔄 [Phase 2] 本機準備裁切...');
+    onLog?.call('🔄 [Phase 2] 本機準備裁切與座標轉換...');
 
     final Uint8List imageBytes = base64Decode(base64Jpeg);
     img.Image? decodedImage = img.decodeImage(imageBytes);
     if (decodedImage == null) return;
-
+    
+    // 不轉正！使用相機最原始的解析度
     int origH = decodedImage.height;
     int origW = decodedImage.width;
     
-    int modelH = (fullBoxRaw[2] - fullBoxRaw[0]).toInt();
-    if (modelH <= 0) modelH = 1000;
-    int modelW = (fullBoxRaw[3] - fullBoxRaw[1]).toInt();
-    if (modelW <= 0) modelW = 1000;
+    double scaleX = origW / (modelMaxX - modelMinX > 0 ? modelMaxX - modelMinX : 1000);
+    double scaleY = origH / (modelMaxY - modelMinY > 0 ? modelMaxY - modelMinY : 1000);
 
-    List<int> transformBox(List<dynamic> box) {
-      double yScale = origH / modelH;
-      double xScale = origW / modelW;
-      int ymin = ((box[0] - fullBoxRaw[0]) * yScale).toInt();
-      int xmin = ((box[1] - fullBoxRaw[1]) * xScale).toInt();
-      int ymax = ((box[2] - fullBoxRaw[0]) * yScale).toInt();
-      int xmax = ((box[3] - fullBoxRaw[1]) * xScale).toInt();
-      return [ymin, xmin, ymax, xmax];
+    // 解析頁面並找出最大面積
+    double maxPageArea = 0;
+    List<List<int>> validPages = [];
+    for (var p in rawPages) {
+      if (p['box'] != null && p['box'].length == 4) {
+        var b = p['box'];
+        double area = (b[2] - b[0]) * (b[3] - b[1]);
+        if (area > maxPageArea) maxPageArea = area;
+      }
     }
     
-    List<List<int>> finalTextBoxes = [];
-
-    // 1. 優先使用 text_blocks
-    if (rawBlocks.isNotEmpty) {
-      for (var b in rawBlocks) {
-        if (b['box'] != null && b['box'].length == 4) {
-          finalTextBoxes.add(transformBox(b['box']));
+    // 篩選有效頁面 (排除太小的殘頁，保留 >= 70%)
+    for (var p in rawPages) {
+      if (p['box'] != null && p['box'].length == 4) {
+        var b = p['box'];
+        double area = (b[2] - b[0]) * (b[3] - b[1]);
+        if (area >= maxPageArea * 0.7) {
+          validPages.add([b[0], b[1], b[2], b[3]]);
         }
       }
     }
     
-    // 2. 如果沒有 text_blocks，Fallback 回實體頁面框 (pages)
-    if (finalTextBoxes.isEmpty && rawPages.isNotEmpty) {
-      onLog?.call('⚠️ 沒有發現純文字框，退回使用整頁裁切');
-      for (var p in rawPages) {
-         if (p['box'] != null && p['box'].length == 4) {
-            finalTextBoxes.add(transformBox(p['box']));
-         }
+    bool isInsideValidPage(List<dynamic> tb) {
+      if (validPages.isEmpty) return true;
+      int cy = (tb[0] + tb[2]) ~/ 2;
+      int cx = (tb[1] + tb[3]) ~/ 2;
+      for (var p in validPages) {
+        if (cy >= p[0] && cy <= p[2] && cx >= p[1] && cx <= p[3]) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    List<List<int>> modelTextBoxes = [];
+    if (rawBlocks.isNotEmpty) {
+      for (var b in rawBlocks) {
+        if (b['box'] != null && b['box'].length == 4 && isInsideValidPage(b['box'])) {
+          modelTextBoxes.add([b['box'][0], b['box'][1], b['box'][2], b['box'][3]]);
+        }
       }
     }
     
-    // 3. 極端情況 Fallback (整張圖)
-    if (finalTextBoxes.isEmpty) {
-        onLog?.call('⚠️ 尋標完全失敗，保留全圖');
-        finalTextBoxes.add([0, 0, origH, origW]);
+    if (modelTextBoxes.isEmpty && validPages.isNotEmpty) {
+      onLog?.call('⚠️ 沒有發現有效純文字框，退回使用有效頁面框');
+      modelTextBoxes = validPages;
     }
     
-    // 4. 依照閱讀方向排序
+    if (modelTextBoxes.isEmpty) {
+        onLog?.call('⚠️ 尋標完全失敗，保留全圖');
+        modelTextBoxes.add([modelMinY, modelMinX, modelMaxY, modelMaxX]);
+    }
+    
+    // 依照閱讀方向排序模型原始座標
     if (readingDir.toLowerCase() == 'right-to-left') {
         onLog?.call('🔄 偵測為直書排版 (右至左)，開始排序');
-        finalTextBoxes.sort((a, b) => b[1].compareTo(a[1]));
+        modelTextBoxes.sort((a, b) => b[1].compareTo(a[1]));
     } else {
         onLog?.call('🔄 偵測為橫書排版 (左至右)，開始排序');
-        finalTextBoxes.sort((a, b) => a[1].compareTo(b[1]));
+        modelTextBoxes.sort((a, b) => a[1].compareTo(b[1]));
     }
+    
+    // 實體圖片旋轉
+    img.Image rotatedImage = rotation != 0 ? img.copyRotate(decodedImage, angle: rotation) : decodedImage;
+    int rotW = rotatedImage.width;
+    int rotH = rotatedImage.height;
+
+    double rad = rotation * math.pi / 180.0;
+    double cosA = math.cos(rad);
+    double sinA = math.sin(rad);
+    
+    double cxOrig = origW / 2.0;
+    double cyOrig = origH / 2.0;
+    double cxRot = rotW / 2.0;
+    double cyRot = rotH / 2.0;
+
+    List<int> transformAndRotateBox(List<int> box) {
+      // 1. 映射回原始真實像素
+      int ymin = ((box[0] - modelMinY) * scaleY).toInt();
+      int xmin = ((box[1] - modelMinX) * scaleX).toInt();
+      int ymax = ((box[2] - modelMinY) * scaleY).toInt();
+      int xmax = ((box[3] - modelMinX) * scaleX).toInt();
+      
+      if (rotation == 0) return [ymin, xmin, ymax, xmax];
+
+      // 2. 繞中心點旋轉座標
+      List<math.Point<double>> corners = [
+        math.Point<double>(xmin.toDouble(), ymin.toDouble()),
+        math.Point<double>(xmax.toDouble(), ymin.toDouble()),
+        math.Point<double>(xmax.toDouble(), ymax.toDouble()),
+        math.Point<double>(xmin.toDouble(), ymax.toDouble()),
+      ];
+      
+      double minX = double.infinity, minY = double.infinity;
+      double maxX = double.negativeInfinity, maxY = double.negativeInfinity;
+      
+      for (var p in corners) {
+        double dx = p.x - cxOrig;
+        double dy = p.y - cyOrig;
+        double nx = dx * cosA - dy * sinA;
+        double ny = dx * sinA + dy * cosA;
+        double finalX = nx + cxRot;
+        double finalY = ny + cyRot;
+        
+        if (finalX < minX) minX = finalX;
+        if (finalX > maxX) maxX = finalX;
+        if (finalY < minY) minY = finalY;
+        if (finalY > maxY) maxY = finalY;
+      }
+      return [minY.toInt(), minX.toInt(), maxY.toInt(), maxX.toInt()];
+    }
+    
+    List<List<int>> finalTextBoxes = modelTextBoxes.map(transformAndRotateBox).toList();
 
     onLog?.call('🚀 [Phase 3] 啟動異步 OCR 佇列，共 ${finalTextBoxes.length} 塊');
     
-    final String systemInstruction = '你是嚴格OCR，只辨識文字。遇到文章的標題請用{title}標示。\n'
-        'CRITICAL: 絕對不要辨識或輸出「頁碼」(Page numbers)。請直接忽略角落或邊緣的孤立數字。\n'
-        'Output the extracted text ONLY. Do NOT wrap it in JSON. Do NOT invent text. If there is no text, output exactly "沒有找到文字喔".';
+    final String systemInstruction = '你是嚴格的OCR，只將文字、標點符號辨識出來，如果是標題請用{title}標記。沒有文字請輸出「沒有找到文字喔」。';
 
     for (int i = 0; i < finalTextBoxes.length; i++) {
       if (i > 0) {
@@ -354,7 +421,7 @@ class GeminiService {
 
       onLog?.call('▶️ 處理 Chunk ${i + 1} / ${finalTextBoxes.length}');
       
-      String chunkBase64 = _processImageChunk(decodedImage, finalTextBoxes[i], rotation);
+      String chunkBase64 = _processImageChunk(rotatedImage, finalTextBoxes[i]);
       if (chunkBase64.isEmpty) continue;
 
       bool success = false;
@@ -515,43 +582,70 @@ class GeminiService {
         }
       };
 
-      try {
-        final response = await _executeWithFallback(
-          dio: dio, topModels: topModels, apiKey: apiKey, data: requestPayload, onLog: onLog
-        );
-        
-        final data = response.data as Map<String, dynamic>;
-        final candidates = data['candidates'] as List<dynamic>?;
-        if (candidates == null || candidates.isEmpty) throw Exception('API 回傳格式錯誤 (candidates 為空)');
-        final content = candidates[0]['content'];
-        final parts = content['parts'] as List<dynamic>?;
-        if (parts == null || parts.isEmpty) throw Exception('API 回傳格式錯誤 (parts 為空)');
+      bool chunkSuccess = false;
+      final baseUrl = _getBaseUrl();
+      
+      for (int m = 0; m < topModels.length; m++) {
+        final modelName = topModels[m];
+        try {
+          final url = Uri.parse('$baseUrl/models/$modelName:generateContent?key=$apiKey');
+          final response = await dio.post(url.toString(), cancelToken: _cancelToken, data: requestPayload);
+          
+          final data = response.data as Map<String, dynamic>;
+          final candidates = data['candidates'] as List<dynamic>?;
+          if (candidates == null || candidates.isEmpty) throw Exception('API 回傳格式錯誤 (candidates 為空)');
+          
+          final content = candidates[0]['content'];
+          if (content == null) {
+            final finishReason = candidates[0]['finishReason'];
+            throw Exception('被 API 拒絕生成 (FinishReason: $finishReason)');
+          }
+          
+          final parts = content['parts'] as List<dynamic>?;
+          if (parts == null || parts.isEmpty) throw Exception('API 回傳格式錯誤 (parts 為空)');
 
-        for (var part in parts) {
-          if (part['inlineData'] != null && part['inlineData']['data'] != null) {
-            final base64Data = part['inlineData']['data'] as String;
-            final audioBytes = base64Decode(base64Data);
-            
-            // 轉換 RAW PCM 為 WAV
-            final wavBytes = _addWavHeader(audioBytes, 24000, 1, 16);
-            onAudioReceived(wavBytes, 'audio/wav');
-            
-            // JIT Buffer 模擬播放等待，確保不會過快發送請求
-            double estDuration = audioBytes.length / (24000.0 * 2.0);
-            if (estDuration < 2.0) estDuration = 2.0;
-            
-            if (processedCount < sentences.length) {
-              double sleepTime = estDuration - 2.0;
-              if (sleepTime > 0) {
-                onLog?.call('⏳ [JIT Buffer] 模擬播放中，等待 ${sleepTime.toStringAsFixed(2)} 秒後啟動下一個 Chunk...');
-                await Future.delayed(Duration(milliseconds: (sleepTime * 1000).toInt()));
+          bool audioFound = false;
+          for (var part in parts) {
+            if (part['inlineData'] != null && part['inlineData']['data'] != null) {
+              final base64Data = part['inlineData']['data'] as String;
+              final audioBytes = base64Decode(base64Data);
+              
+              // 轉換 RAW PCM 為 WAV
+              final wavBytes = _addWavHeader(audioBytes, 24000, 1, 16);
+              onAudioReceived(wavBytes, 'audio/wav');
+              
+              // JIT Buffer 模擬播放等待，確保不會過快發送請求
+              double estDuration = audioBytes.length / (24000.0 * 2.0);
+              if (estDuration < 2.0) estDuration = 2.0;
+              
+              if (processedCount < sentences.length) {
+                double sleepTime = estDuration - 2.0;
+                if (sleepTime > 0) {
+                  onLog?.call('⏳ [JIT Buffer] 模擬播放中，等待 ${sleepTime.toStringAsFixed(2)} 秒後啟動下一個 Chunk...');
+                  await Future.delayed(Duration(milliseconds: (sleepTime * 1000).toInt()));
+                }
               }
+              audioFound = true;
+              break;
             }
-            break;
+          }
+          
+          if (!audioFound) {
+            throw Exception('API 沒有回傳音訊，可能是回傳了純文字。');
+          }
+          
+          chunkSuccess = true;
+          break; // 成功，跳出模型降級迴圈
+        } catch (e) {
+          onLog?.call('⚠️ 模型 $modelName 語音生成失敗: $e');
+          if (m < topModels.length - 1) {
+            onLog?.call('🔄 自動降級，切換至備援模型: ${topModels[m + 1]}');
           }
         }
-      } catch (e) {
-        onLog?.call('❌ TTS Chunk 語音生成失敗: $e');
+      }
+      
+      if (!chunkSuccess) {
+        onLog?.call('❌ TTS Chunk 所有可用模型皆失敗，跳過此段落');
       }
     }
   }
