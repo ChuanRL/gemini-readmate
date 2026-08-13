@@ -84,9 +84,10 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
   Future<void> _initCamera() async {
     final cameras = await availableCameras();
     if (cameras.isNotEmpty) {
+      final camera = cameras.first;
       _controller = CameraController(
-        cameras.first,
-        ResolutionPreset.medium,
+        camera,
+        ResolutionPreset.veryHigh,
         enableAudio: false,
         imageFormatGroup: ImageFormatGroup.yuv420, // Android 預設，利於提取亮度
       );
@@ -335,12 +336,21 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
             .toList();
 
         int currentSentenceIdx = 0;
-        // 2. 指數型切塊 (Exponential Chunking)
+        // 2. 指數型切塊 (Exponential Chunking) 加上字數限制避免單一 Chunk 太長導致 Timeout
         while (currentSentenceIdx < allSentences.length) {
           int takeCount = sizeIdx < chunkSizes.length ? chunkSizes[sizeIdx] : chunkSizes.last;
           
-          int endIdx = currentSentenceIdx + takeCount;
-          if (endIdx > allSentences.length) endIdx = allSentences.length;
+          int endIdx = currentSentenceIdx;
+          int charCount = 0;
+          
+          while (endIdx < allSentences.length && (endIdx - currentSentenceIdx) < takeCount) {
+             // 限制每個 Chunk 最多約 150 字，以確保 TTS 能在 10 秒內極速回應，達到無縫接軌！
+             if (charCount + allSentences[endIdx].length > 150 && endIdx > currentSentenceIdx) {
+                break; 
+             }
+             charCount += allSentences[endIdx].length;
+             endIdx++;
+          }
 
           final chunkSentences = allSentences.sublist(currentSentenceIdx, endIdx);
           final combinedText = chunkSentences.join('');

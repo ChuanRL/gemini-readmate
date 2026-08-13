@@ -31,7 +31,7 @@ class GeminiService {
   static Dio _createDio({void Function(String)? onLog}) {
     final dio = Dio(BaseOptions(
       connectTimeout: const Duration(seconds: 15),
-      receiveTimeout: const Duration(seconds: 45),
+      receiveTimeout: const Duration(seconds: 120),
     ));
     dio.interceptors.add(
       InterceptorsWrapper(
@@ -196,8 +196,8 @@ class GeminiService {
     // 1. 裁切 (直接從已轉正的影像裁切)
     img.Image cropped = img.copyCrop(rotatedImage, x: xmin, y: ymin, width: w, height: h);
 
-    // 2. 限制最大邊長 1024
-    const int maxDimension = 1024;
+    // 2. 限制最大邊長 1920 (保留高畫質以利精準 OCR)
+    const int maxDimension = 1920;
     if (cropped.width > maxDimension || cropped.height > maxDimension) {
       if (cropped.width > cropped.height) {
         cropped = img.copyResize(cropped, width: maxDimension);
@@ -234,7 +234,7 @@ class GeminiService {
       '{\n'
       '  "model_max_x": 1000, "model_max_y": 1000, "model_min_x": 0, "model_min_y": 0, // MUST return the absolute min/max coordinate values your model uses for bounding boxes\n'
       '  "case_type": "A",\n'
-      '  "rotation_angle": 45, // CRITICAL: What clockwise rotation angle in degrees must be applied to the image so the text becomes upright and readable? Output the closest integer.\n'
+      '  "rotation_angle": 0, // CRITICAL: What clockwise rotation angle in degrees must be applied to the image so the text becomes upright and readable? Output an integer between 0 and 359.\n'
       '  "reading_direction": "right-to-left",\n'
       '  "spines": [{"box": [ymin, xmin, ymax, xmax]}],\n'
       '  "pages": [\n'
