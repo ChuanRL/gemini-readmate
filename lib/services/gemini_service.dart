@@ -204,8 +204,8 @@ class GeminiService {
     }
 
     // 3. 影像強化：利用 Gamma 與 Exposure 大幅淡化整張圖片（抹除插圖與髒汙）
-    // 再透過高對比 (Contrast) 將實體文字拉回來，絕不使用灰階以免髒汙變黑塊
-    img.adjustColor(cropped, gamma: 2.5, exposure: 0.25, contrast: 3.0);
+    // 適度對比 (Contrast) 拉回文字，避免極端數值導致色彩變異 (如變成螢光色)
+    img.adjustColor(cropped, gamma: 1.8, exposure: 0.15, contrast: 1.5);
 
     final bytes = img.encodeJpg(cropped, quality: 90);
     return base64Encode(bytes);
@@ -230,7 +230,7 @@ class GeminiService {
       '{\n'
       '  "model_max_x": 1000, "model_max_y": 1000, "model_min_x": 0, "model_min_y": 0, // MUST return the absolute min/max coordinate values your model uses for bounding boxes\n'
       '  "case_type": "A",\n'
-      '  "rotation_angle": 90,\n'
+      '  "rotation_angle": 90, // CRITICAL: What clockwise rotation angle (0, 90, 180, or 270) must be applied to the image so the text becomes upright and readable?\n'
       '  "reading_direction": "right-to-left",\n'
       '  "spines": [{"box": [ymin, xmin, ymax, xmax]}],\n'
       '  "pages": [\n'

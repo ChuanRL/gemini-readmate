@@ -313,7 +313,7 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
   /// 啟動管線化邊下邊播 (Pipelined Chunking)
   void _startPipelinedPlayback(String apiKey, List<Map<String, dynamic>> blocks) {
     _chunks.clear();
-    List<int> chunkSizes = [2, 5, 12, 30, 70];
+    List<int> chunkSizes = [1, 1, 2, 2, 3, 3, 4, 5];
     int sizeIdx = 0;
 
     for (int i = 0; i < blocks.length; i++) {
@@ -413,8 +413,8 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
                 chunk.isFetching = false;
                 _addDebugLog('✅ Chunk ${i + 1} 下載完成 (${stopwatch.elapsedMilliseconds}ms)');
 
-                // 如果目前沒有在播放，立刻播放這一句！
-                if (_currentPlayingIndex < i && _audioPlayer.state != PlayerState.playing) {
+                // 如果目前處於朗讀狀態，且沒有在播放，立刻播放這一句！
+                if (_state == ReaderState.reading && _currentPlayingIndex < i && _audioPlayer.state != PlayerState.playing) {
                    _playNextChunk();
                 }
               },
@@ -472,8 +472,13 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
   /// 暫停 / 繼續
   void _togglePause() async {
     if (_state == ReaderState.paused) {
-      await _audioPlayer.resume();
       setState(() => _state = ReaderState.reading);
+      if (_audioPlayer.state == PlayerState.paused) {
+        await _audioPlayer.resume();
+      } else {
+        // 如果是在等待下載中被暫停，恢復時嘗試播放下一個就緒的 Chunk
+        _playNextChunk();
+      }
     } else {
       await _audioPlayer.pause();
       setState(() => _state = ReaderState.paused);
