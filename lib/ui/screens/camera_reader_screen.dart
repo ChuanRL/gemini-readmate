@@ -60,6 +60,14 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
   static const int _stabilityThreshold = 15; // 容忍的像素平均差異 (越低越嚴格)
   static const int _requiredStableFrames = 15; // 約 1.5 ~ 2.5 秒的穩定幀數
 
+  // --- 流水線 TTS 狀態機變數 ---
+  final List<int> _chunkSizes = [2, 5, 12, 30, 70];
+  int _currentSizeIdx = 0;
+  List<String> _pendingSentences = [];
+  
+  // 滑動視窗 (Sliding Window) 控速防護
+  List<DateTime> _ttsRequestTimes = [];
+
   @override
   void initState() {
     super.initState();
@@ -244,9 +252,18 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
       _addDebugLog('【階段一】開始影像辨識...');
       final stopwatch = Stopwatch()..start();
       
-      // 1. 萃取文字 (OCR 結構化 JSON 與本機裁切)
       bool isBook = true;
-      List<Map<String, dynamic>> blocks = [];
+      List<List<Map<String, dynamic>>?> outOfOrderBlocks = [];
+      int lastProcessedIndex = 0;
+      bool isFirstChunk = true;
+
+      // 初始化 TTS 狀態機
+      _chunks.clear();
+      _currentSizeIdx = 0;
+      _pendingSentences.clear();
+      _ttsRequestTimes.clear(); // 清空請求紀錄
+      _isPrefetching = false;
+      _currentPlayingIndex = -1;
       
       await for (final data in GeminiService.extractTextFromImageStream(imagePath: imagePath, 
         apiKey: apiKey,
@@ -256,25 +273,61 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
           }
         },
       )) {
+        if (!mounted) break;
+
         if (data['isBook'] == false) {
           isBook = false;
         }
+        
         if (data['blocks'] != null) {
-          blocks.addAll((data['blocks'] as List<dynamic>).cast<Map<String, dynamic>>());
+          final newBlocks = (data['blocks'] as List<dynamic>).cast<Map<String, dynamic>>();
+          if (newBlocks.isEmpty) continue;
+          
+          final int totalChunks = data['totalChunks'] ?? 1;
+          final int chunkIndex = data['chunkIndex'] ?? 0;
+
+          if (isFirstChunk) {
+            isFirstChunk = false;
+            outOfOrderBlocks = List.filled(totalChunks, null);
+            setState(() {
+              _isConnecting = false; // 獲得第一塊！立即解除 Loading，準備漸進式顯示
+            });
+            _addDebugLog('【階段二】開始漸進式呈現與動態語音...');
+          }
+          
+          // 將回傳的區塊安插到對應的位置
+          outOfOrderBlocks[chunkIndex] = newBlocks;
+
+          // Type-in 動態顯示文字 (拼圖式呈現)
+          setState(() {
+            List<String> texts = [];
+            for (int i = 0; i < outOfOrderBlocks.length; i++) {
+                if (outOfOrderBlocks[i] == null) {
+                    texts.add('... (解析中)');
+                } else {
+                    texts.add(outOfOrderBlocks[i]!.map((b) => b['text'] as String).join(' '));
+                }
+            }
+            _displayText = texts.join('\n\n');
+          });
+          
+          // 確保順序地餵給 TTS 狀態機，避免 TTS 文字順序錯亂
+          while (lastProcessedIndex < outOfOrderBlocks.length && outOfOrderBlocks[lastProcessedIndex] != null) {
+            _processNewBlocks(outOfOrderBlocks[lastProcessedIndex]!, apiKey, isLast: false);
+            lastProcessedIndex++;
+          }
         }
       }
       
       stopwatch.stop();
-      _addDebugLog('影像辨識完成 (耗時: ${stopwatch.elapsedMilliseconds}ms)');
-      
-      final String extractedText = blocks.map((b) => b['text'] as String).join(' ');
+      _addDebugLog('影像辨識完成 (總耗時: ${stopwatch.elapsedMilliseconds}ms)');
 
       if (!mounted) return;
-      setState(() {
-        _displayText = extractedText.isNotEmpty ? extractedText : '未辨識到有效文字';
-      });
 
-      if (!isBook || blocks.isEmpty) {
+      // 強制輸出剩餘句子
+      _processNewBlocks([], apiKey, isLast: true);
+
+      if (!isBook || outOfOrderBlocks.isEmpty || outOfOrderBlocks.every((b) => b == null || b.isEmpty)) {
         _addDebugLog('判斷為非書本或無文字，終止流程');
         if (!isBook) {
           _showErrorDialog('這似乎不是一本書，請對準書本重新拍攝！');
@@ -285,14 +338,9 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
         return;
       }
 
-      _addDebugLog('【階段二】開始語音生成 (管線化串流)...');
-      _startPipelinedPlayback(apiKey, blocks);
-      
-      if (mounted) {
-        setState(() {
-          _isConnecting = false;
-        });
-      }
+      setState(() {
+        _isConnecting = false;
+      });
     } catch (e) {
       _addDebugLog('❌ 發生錯誤: $e');
       _showErrorDialog(e.toString());
@@ -309,16 +357,10 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
     }
   }
 
-  /// 啟動管線化邊下邊播 (Pipelined Chunking)
-  void _startPipelinedPlayback(String apiKey, List<Map<String, dynamic>> blocks) {
-    _chunks.clear();
-    List<int> chunkSizes = [2, 5, 12, 30, 70];
-    
-    // 1. 先將所有的區塊文字集結，並保留適當的停頓
-    List<String> allSentences = [];
-    
-    for (int i = 0; i < blocks.length; i++) {
-      var block = blocks[i];
+  /// 處理新抵達的區塊，並嘗試動態送出 TTS Chunk
+  void _processNewBlocks(List<Map<String, dynamic>> newBlocks, String apiKey, {required bool isLast}) {
+    for (int i = 0; i < newBlocks.length; i++) {
+      var block = newBlocks[i];
       String text = (block['text'] as String?)?.trim() ?? '';
       if (text.isEmpty || text.contains('讀取失敗')) continue;
 
@@ -327,66 +369,62 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
       bool isTitleBlock = isTitle || blockType == 'TITLE';
 
       if (isTitleBlock) {
-         // 標題本身作為獨立的句子，加上停頓
-         allSentences.add(text + "......");
+         _pendingSentences.add(text + "......");
          continue;
       }
       
-      // 針對一般正文切句：只在「。」或「.」後面切割，保留標點符號
       final RegExp regex = RegExp(r'([^。.]+[。.]*)');
       final matches = regex.allMatches(text);
       for (var m in matches) {
         String s = m.group(0)?.trim() ?? '';
         if (s.isNotEmpty) {
-          allSentences.add(s);
+          _pendingSentences.add(s);
         }
       }
       
       // 在跨區塊（或跨頁）的地方強制加上停頓
-      if (i < blocks.length - 1 && allSentences.isNotEmpty) {
-         // 直接將最後一句加上停頓標記
-         allSentences[allSentences.length - 1] += "......";
+      if (_pendingSentences.isNotEmpty) {
+         _pendingSentences[_pendingSentences.length - 1] += "......";
       }
     }
 
-    // 2. 指數型跨區塊切塊 (Exponential Chunking)
-    int currentSentenceIdx = 0;
-    int sizeIdx = 0;
-
-    while (currentSentenceIdx < allSentences.length) {
-      int takeCount = sizeIdx < chunkSizes.length ? chunkSizes[sizeIdx] : chunkSizes.last;
+    // 嘗試切出符合當前大小的 Chunk
+    while (_pendingSentences.isNotEmpty) {
+      int targetSize = _currentSizeIdx < _chunkSizes.length ? _chunkSizes[_currentSizeIdx] : _chunkSizes.last;
       
-      int endIdx = currentSentenceIdx;
+      // 如果還沒達到目標，且不是強制輸出 (最後一次)，就等待後續的區塊
+      if (_pendingSentences.length < targetSize && !isLast) {
+        break;
+      }
+      
+      // 抽出 targetSize 數量的句子
+      int takeCount = _pendingSentences.length < targetSize ? _pendingSentences.length : targetSize;
+      
+      // 限制字數避免單一 Chunk 太長觸發 Timeout
       int charCount = 0;
-      
-      while (endIdx < allSentences.length && (endIdx - currentSentenceIdx) < takeCount) {
-         // 限制每個 Chunk 最多約 350 字，以確保發送次數減半避開 429 RPM 限制
-         if (charCount + allSentences[endIdx].length > 350 && endIdx > currentSentenceIdx) {
-            break; 
+      int actualTakeCount = 0;
+      for (int i = 0; i < takeCount; i++) {
+         if (charCount + _pendingSentences[i].length > 350 && actualTakeCount > 0) {
+            break;
          }
-         charCount += allSentences[endIdx].length;
-         endIdx++;
+         charCount += _pendingSentences[i].length;
+         actualTakeCount++;
       }
-
-      final chunkSentences = allSentences.sublist(currentSentenceIdx, endIdx);
+      
+      final chunkSentences = _pendingSentences.sublist(0, actualTakeCount);
+      _pendingSentences.removeRange(0, actualTakeCount);
+      
       final combinedText = chunkSentences.join(' ');
-      
       if (combinedText.trim().isNotEmpty) {
-        bool isLastChunk = (endIdx == allSentences.length);
-        _chunks.add(_AudioChunk(combinedText, isEndOfBlock: isLastChunk));
+        bool isEndOfBlock = isLast && _pendingSentences.isEmpty;
+        _chunks.add(_AudioChunk(combinedText, isEndOfBlock: isEndOfBlock));
+        
+        // 觸發背景下載 (它內部會自行檢查是否已經在 Fetch)
+        _prefetchNextChunks(apiKey); 
       }
       
-      currentSentenceIdx = endIdx;
-      sizeIdx++;
+      _currentSizeIdx++;
     }
-
-    if (_chunks.isEmpty) return;
-
-    _currentPlayingIndex = -1;
-    _isPrefetching = false;
-    
-    // 開始預載第一大塊 (Chunk 0)
-    _prefetchNextChunks(apiKey);
   }
 
   /// 背景預載接下來的句子 (一次只載一個 Chunk)
@@ -405,6 +443,33 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
         final chunk = _chunks[i];
         if (!chunk.isReady && !chunk.isFetching && !chunk.isError) {
           chunk.isFetching = true;
+          
+          // --- 滑動視窗 3 RPM 防護與 3 秒安全間距 ---
+          if (_ttsRequestTimes.isNotEmpty) {
+            // 確保與上一次發送間隔至少 3 秒，避免模型回傳亂序或突發擁塞
+            final timeSinceLast = DateTime.now().difference(_ttsRequestTimes.last);
+            if (timeSinceLast.inSeconds < 3) {
+              await Future.delayed(Duration(seconds: 3 - timeSinceLast.inSeconds));
+            }
+          }
+
+          if (_ttsRequestTimes.length >= 3) {
+            // 檢查倒數第 3 次請求的時間 (動態 3 RPM 限制)
+            final oldestRelevantRequest = _ttsRequestTimes[_ttsRequestTimes.length - 3];
+            final timeSinceOldest = DateTime.now().difference(oldestRelevantRequest);
+            
+            // 必須大於 65 秒 (含冗餘)
+            if (timeSinceOldest.inSeconds < 65) {
+              final waitSeconds = 65 - timeSinceOldest.inSeconds;
+              _addDebugLog('⏳ 滑動視窗防護啟動：需冷卻 $waitSeconds 秒以避免 429');
+              await Future.delayed(Duration(seconds: waitSeconds));
+            }
+          }
+          
+          // 紀錄本次請求時間
+          _ttsRequestTimes.add(DateTime.now());
+          // ------------------------------------------
+
           _addDebugLog('開始下載 Chunk ${i + 1} (長度: ${chunk.text.length}字)');
           
           final stopwatch = Stopwatch()..start();

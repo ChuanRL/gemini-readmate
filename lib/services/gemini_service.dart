@@ -611,16 +611,14 @@ class GeminiService {
       '* 所有非文字元素（插圖、花紋、頁碼、框線）。\n'
       '若畫面中沒有任何有效文字（例如純插圖、純草地），請直接輸出 [NO_TEXT]';
 
-    for (int i = 0; i < processedChunks.length; i++) {
-      if (i > 0) {
-        onLog?.call('⏳ 節流保護 (Rate Limiting)，等待 5 秒...');
-        await Future.delayed(const Duration(seconds: 5));
-      }
+    final controller = StreamController<Map<String, dynamic>>();
 
-      onLog?.call('▶️ 處理 Chunk ${i + 1} / ${processedChunks.length}');
-      
-      String chunkBase64 = processedChunks[i];
-      if (chunkBase64.isEmpty) continue;
+    Future.wait(processedChunks.asMap().entries.map((entry) async {
+      int i = entry.key;
+      String chunkBase64 = entry.value;
+      if (chunkBase64.isEmpty) return;
+
+      onLog?.call('▶️ 發送 Chunk ${i + 1} / ${processedChunks.length} (併發)');
 
       // --- 偵錯用：將送給 OCR 的圖片儲存到 Download/unupload ---
       try {
@@ -684,7 +682,7 @@ class GeminiService {
         
         if (text.trim() == '[NO_TEXT]' || text.trim().isEmpty) {
           onLog?.call('✅ Chunk ${i + 1} 辨識為無文字區域，已跳過');
-          continue; // 直接跳過這塊，不加入任何 chunkBlocks
+          return; // 併發迴圈內使用 return
         }
 
         chunkBlocks.add({
@@ -699,14 +697,18 @@ class GeminiService {
       }
 
       if (chunkBlocks.isNotEmpty) {
-        yield {
+        controller.add({
           'isBook': true,
           'blocks': chunkBlocks,
           'chunkIndex': i,
           'totalChunks': processedChunks.length
-        };
+        });
       }
-    }
+    })).then((_) {
+      controller.close();
+    });
+
+    yield* controller.stream;
   }
 
   static Uint8List _addWavHeader(Uint8List pcmData, int sampleRate, int channels, int bitDepth) {
