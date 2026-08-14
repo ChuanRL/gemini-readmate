@@ -506,9 +506,7 @@ class GeminiService {
 
     onLog?.call('🔄 [Phase 2.5] 擁抱現實：Isolate 直接裁切高解析大圖...');
     
-    // 取出原始 4K 圖片的寬高，作為 0~1000 的映射基準
-    int rotOrigW = proxyData['w'];
-    int rotOrigH = proxyData['h'];
+    // 取出原始 4K 圖片的寬高，作為 0~1000 的映射基準 (已在上方宣告 rotOrigW, rotOrigH)
 
     double scaleX = rotOrigW / (modelMaxX - modelMinX > 0 ? modelMaxX - modelMinX : 1000);
     double scaleY = rotOrigH / (modelMaxY - modelMinY > 0 ? modelMaxY - modelMinY : 1000);
