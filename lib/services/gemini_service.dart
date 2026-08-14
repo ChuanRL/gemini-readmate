@@ -332,10 +332,12 @@ class GeminiService {
     onLog?.call('🔄 [Phase 1.5] 大方讀入整圖並生成 Proxy Image (旋轉 $rotation 度)...');
     
     // 依據長官指示：現代手機 6GB RAM 完全扛得住 4K 解碼，直接用 Isolate 原生處理
+    // WYSIWYG 原則：我們在這裡生成一張 1920px 且已經轉正的 Base Image。
+    // 這張圖片的 base64 會送給 Gemini 尋標，而它的實際 Bytes 則會被留下來當作後續裁切的「唯一基準圖」
     final Map<String, dynamic> proxyData = await Isolate.run(() {
       final bytes = File(imagePath).readAsBytesSync();
       var decoded = img.decodeImage(bytes);
-      if (decoded == null) return {'base64': '', 'w': 1000, 'h': 1000};
+      if (decoded == null) return {'base64': '', 'w': 1000, 'h': 1000, 'proxy_bytes': Uint8List(0)};
       
       if (rotation != 0) {
         decoded = img.copyRotate(decoded, angle: rotation);
@@ -357,12 +359,15 @@ class GeminiService {
       }
       
       var proxy = img.copyResize(decoded, width: targetW, height: targetH);
+      final proxyJpg = img.encodeJpg(proxy, quality: 85);
       return {
-        'base64': base64Encode(img.encodeJpg(proxy, quality: 85)),
-        'w': origW,
-        'h': origH
+        'base64': base64Encode(proxyJpg),
+        'w': proxy.width,   // 記住：基準影像是這張 proxy 的寬高，不是 4K 原始寬高
+        'h': proxy.height,
+        'proxy_bytes': proxyJpg
       };
     });
+    
     
     final String rotatedBase64 = proxyData['base64'];
     final int rotOrigW = proxyData['w'];
@@ -390,18 +395,29 @@ class GeminiService {
   "model_max_y": 1000,
   "model_min_x": 0,
   "model_min_y": 0,
-  "pages": [
+  "right_page": [
     {
-      "box": [ymin, xmin, ymax, xmax], // 頁面的範圍 (0-1000)
-      "text_blocks": [
-        {
-          "box": [ymin, xmin, ymax, xmax], // 該區塊的範圍 (0-1000)
-          "block_sequence": 1 // 閱讀順序 (1開始)
-        }
-      ]
+      "box": [ymin, xmin, ymax, xmax], // 該區塊的範圍 (0-1000)
+      "block_sequence": 1 // 閱讀順序 (1開始)
+    }
+  ],
+  "left_page": [
+    {
+      "box": [ymin, xmin, ymax, xmax], // 該區塊的範圍 (0-1000)
+      "block_sequence": 1 // 閱讀順序 (1開始)
     }
   ]
 }
+
+【強制排除規則 - IGNORE ALL illustrations, drawings, and non-text graphical elements. ONLY extract text blocks.】
+嚴格排除所有插畫、背景圖案、藤蔓、草地、邊框等非文字元素。如果你看到的是插圖，絕對不可以框選！
+
+【物理書脊錨點 (Spine Anchor)】
+這是一張跨頁圖片，中間有一條垂直的書脊（Spine）。請你先將畫面嚴格切割為左右兩半。
+對於直排注音書：
+1. 請將書脊右邊的所有文字框放入 `right_page` 陣列（這會先被閱讀）。
+2. 請將書脊左邊的所有文字框放入 `left_page` 陣列（這會後被閱讀）。
+
 請只輸出 JSON，不要有任何 Markdown 標記，不要有 ```json。
 ''';
 
@@ -439,55 +455,47 @@ class GeminiService {
     int modelMinX = layoutJson['model_min_x'] ?? 0;
     int modelMinY = layoutJson['model_min_y'] ?? 0;
     
-    List<dynamic> pages = layoutJson['pages'] ?? [];
-
-    double maxPageArea = 0;
-    for (var p in pages) {
-      if (p['box'] != null && p['box'].length == 4) {
-        var b = p['box'];
-        double area = ((b[2] - b[0]) * (b[3] - b[1])).toDouble();
-        if (area > maxPageArea) maxPageArea = area;
-      }
-    }
     
-    pages.sort((a, b) {
-      double getCenterX(dynamic page) {
-        if (page['box'] != null && page['box'].length == 4) {
-          return (page['box'][1] + page['box'][3]) / 2.0;
-        }
-        return 0;
-      }
-      double cxA = getCenterX(a);
-      double cxB = getCenterX(b);
-      
-      if (bindingDirection == 'rtl') {
-        return cxB.compareTo(cxA); 
-      } else {
-        return cxA.compareTo(cxB);
-      }
-    });
 
     List<List<int>> modelTextBoxes = [];
     
-    for (var p in pages) {
-      if (p['box'] != null && p['box'].length == 4) {
-        var b = p['box'];
-        double area = ((b[2] - b[0]) * (b[3] - b[1])).toDouble();
-        if (area >= maxPageArea * 0.7) {
-          List<dynamic> blocks = p['text_blocks'] ?? [];
-          blocks.sort((a, b) {
-            int seqA = a['block_sequence'] ?? 0;
-            int seqB = b['block_sequence'] ?? 0;
-            return seqA.compareTo(seqB);
-          });
-          
-          for (var tb in blocks) {
-            if (tb['box'] != null && tb['box'].length == 4) {
-              modelTextBoxes.add(List<int>.from(tb['box']));
-            }
-          }
-        }
+    // Deterministic Sorting: 由 Dart 重新掌控排序權
+    void processPage(List<dynamic> pageBlocks) {
+      // 過濾掉無效的 block
+      var validBlocks = pageBlocks.where((b) => b['box'] != null && b['box'].length == 4).toList();
+      
+      // 直排中文：針對每一個 Bounding Box 的 xmax (右邊界)，強迫將 xmax 數值越大的（越靠右的句子），排在越前面
+      if (bindingDirection == 'rtl') {
+        validBlocks.sort((a, b) {
+          int xmaxA = a['box'][3];
+          int xmaxB = b['box'][3];
+          return xmaxB.compareTo(xmaxA); // 降冪：越右邊 (數值越大) 越前面
+        });
+      } else {
+        // 橫排英文/中文：針對每一個 Bounding Box 的 ymin (上邊界)，強迫將 ymin 數值越小的（越靠上的句子），排在越前面
+        validBlocks.sort((a, b) {
+          int yminA = a['box'][0];
+          int yminB = b['box'][0];
+          return yminA.compareTo(yminB);
+        });
       }
+      
+      for (var tb in validBlocks) {
+        modelTextBoxes.add(List<int>.from(tb['box']));
+      }
+    }
+    
+    List<dynamic> rightPage = layoutJson['right_page'] ?? [];
+    List<dynamic> leftPage = layoutJson['left_page'] ?? [];
+    
+    // 永遠先讀 right_page 再讀 left_page (假設是直排書)
+    if (bindingDirection == 'rtl') {
+      processPage(rightPage);
+      processPage(leftPage);
+    } else {
+      // 橫排書是左翻，先讀 left 再讀 right
+      processPage(leftPage);
+      processPage(rightPage);
     }
     
     if (modelTextBoxes.isEmpty) {
@@ -500,23 +508,21 @@ class GeminiService {
     double scaleX = rotOrigW / (modelMaxX - modelMinX > 0 ? modelMaxX - modelMinX : 1000);
     double scaleY = rotOrigH / (modelMaxY - modelMinY > 0 ? modelMaxY - modelMinY : 1000);
 
+    final Uint8List proxyBytes = proxyData['proxy_bytes'];
+    
     final List<String> processedChunks = await Isolate.run(() {
-      final bytes = File(imagePath).readAsBytesSync();
-      var decoded = img.decodeImage(bytes);
+      var decoded = img.decodeImage(proxyBytes); // 直接拿送給 Gemini 看的那張基準圖來切，絕對不會錯位
       if (decoded == null) return [];
-      
-      if (rotation != 0) {
-        decoded = img.copyRotate(decoded, angle: rotation);
-      }
       
       List<String> chunks = [];
       for (var box in modelTextBoxes) {
+         // 完全準確的座標映射 (因為 scale 變數是基於 proxy 算的)
          int ymin = ((box[0] - modelMinY) * scaleY).toInt();
          int xmin = ((box[1] - modelMinX) * scaleX).toInt();
          int ymax = ((box[2] - modelMinY) * scaleY).toInt();
          int xmax = ((box[3] - modelMinX) * scaleX).toInt();
          
-         int padding = 50;
+         int padding = 20; // 基於 1080p 的 padding，不用太大
          ymin = (ymin - padding).clamp(0, rotOrigH);
          xmin = (xmin - padding).clamp(0, rotOrigW);
          ymax = (ymax + padding).clamp(0, rotOrigH);
