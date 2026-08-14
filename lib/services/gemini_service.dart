@@ -11,7 +11,7 @@ import 'package:image/image.dart' as img;
 import 'dart:io';
 import 'storage_service.dart';
 import 'model_selector_service.dart';
-import 'package:flutter_tts/flutter_tts.dart';
+
 
 // --- 避免 Isolate 捕捉 async* 上下文的頂層輔助函數 ---
 FutureOr<R> Function() _createTask<T, R>(T payload, R Function(T) handler) {
