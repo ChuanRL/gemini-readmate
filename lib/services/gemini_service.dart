@@ -6,6 +6,7 @@ import 'dart:isolate';
 import 'dart:math' as math;
 import 'package:dio/dio.dart';
 import 'package:image/image.dart' as img;
+import 'package:image_editor/image_editor.dart';
 import 'storage_service.dart';
 import 'model_selector_service.dart';
 
@@ -168,35 +169,7 @@ class GeminiService {
   }
 
   
-  static Map<String, dynamic> _preRotateImageInIsolate(Map<String, dynamic> args) {
-    final Uint8List imageBytes = args['imageBytes'];
-    final int rotation = args['rotation'];
-    
-    img.Image? decoded = img.decodeImage(imageBytes);
-    if (decoded == null) return {};
-    
-    // 如果圖片過大，可以在這裡先做一次輕度壓縮以節省 Pass 2 傳輸
-    const int maxDim = 1920;
-    if (decoded.width > maxDim || decoded.height > maxDim) {
-      if (decoded.width > decoded.height) {
-        decoded = img.copyResize(decoded, width: maxDim);
-      } else {
-        decoded = img.copyResize(decoded, height: maxDim);
-      }
-    }
-    
-    if (rotation != 0) {
-      decoded = img.copyRotate(decoded, angle: rotation);
-    }
-    
-    final bytes = img.encodeJpg(decoded, quality: 90);
-    return {
-      'width': decoded.width,
-      'height': decoded.height,
-      'base64': base64Encode(bytes),
-      'imageBytes': bytes,
-    };
-  }
+  
 
   static List<List<int>> _splitTextBox(List<int> box, int splits) {
     if (splits <= 1) return [box];
@@ -353,46 +326,29 @@ class GeminiService {
       onLog?.call('⚠️ [Phase 1] 測量角度失敗，預設不旋轉: $e');
     }
 
-    onLog?.call('🔄 [Phase 1.5] 本機背景執行緒高解析度轉正中... (旋轉 $rotation 度)');
-    final rotatedData = await Isolate.run(() => _preRotateImageInIsolate({
-      'imageBytes': base64Decode(base64Jpeg),
-      'rotation': rotation,
-    }));
+    onLog?.call('🔄 [Phase 1.5] 原生 Proxy Image 降維轉正中... (旋轉 $rotation 度)');
     
-    if (rotatedData.isEmpty) {
+    // 透過原生的 ImageEditor 生成 Proxy，不載入 Dart RAM
+    final proxyOption = ImageEditorOption();
+    proxyOption.addOption(ScaleOption(1920, 1920));
+    if (rotation != 0) {
+      proxyOption.addOption(RotateOption(rotation));
+    }
+    
+    final Uint8List originalBytes = base64Decode(base64Jpeg);
+    final Uint8List? proxyBytes = await ImageEditor.editImage(
+      image: originalBytes, 
+      imageEditorOption: proxyOption
+    );
+    
+    if (proxyBytes == null) {
        yield {'isBook': false, 'text': ''};
        return;
     }
-    String rotatedBase64 = rotatedData['base64'];
-    Uint8List rotatedBytes = rotatedData['imageBytes'];
+    String rotatedBase64 = base64Encode(proxyBytes);
 
     onLog?.call('🔄 [Phase 2] OCR Layout: 精準分析排版與框選...');
-    final phase2Instruction = 
-      'You are an expert OCR and document layout parser. Analyze this upright camera photo of a book spread.\n'
-      'BEFORE extracting coordinates, you must analyze the layout, language, and binding direction.\n'
-      'Return EXACTLY this JSON structure:\n'
-      '{\n'
-      '  "model_max_x": 1000, "model_max_y": 1000, "model_min_x": 0, "model_min_y": 0, // MUST return the absolute min/max coordinate values your model uses for bounding boxes\n'
-      '  "layout_analysis": {\n'
-      '    "dominant_language": "string",\n'
-      '    "binding_direction": "ltr | rtl" // CRITICAL: Return "rtl" for vertical Chinese/Japanese, "ltr" for English/horizontal\n'
-      '  },\n'
-      '  "pages": [\n'
-      '    {\n'
-      '      "position_in_image": "left_side | right_side",\n'
-      '      "box": [ymin, xmin, ymax, xmax],\n'
-      '      "text_blocks": [\n'
-      '        {\n'
-      '          "block_sequence": 1,\n'
-      '          "box": [ymin, xmin, ymax, xmax]\n'
-      '        }\n'
-      '        // CRITICAL: Return MULTIPLE tight bounding boxes per page if necessary.\n'
-      '        // Enclose ONLY the text paragraphs or titles. ABSOLUTELY DO NOT enclose illustrations.\n'
-      '      ]\n'
-      '    }\n'
-      '  ]\n'
-      '}';
-
+    // --- 這裡會送出 phase2Instruction，已在上面被替換 --- 
     Map<String, dynamic> layoutJson = {};
     try {
       final p2Response = await _executeWithFallback(
@@ -484,18 +440,97 @@ class GeminiService {
         modelTextBoxes.add([modelMinY, modelMinX, modelMaxY, modelMaxX]);
     }
 
-    onLog?.call('🔄 [Phase 2.5] 背景執行緒裁切與二值化處理中...');
+    onLog?.call('🔄 [Phase 2.5] 座標反向映射與原生高解析裁切中...');
+    
+    // 獲取 4K 原圖解析度
+    final origInfo = await Isolate.run(() {
+       final decoder = img.JpegDecoder();
+       final info = decoder.decodeInfo(originalBytes);
+       return {'width': info?.width ?? 1000, 'height': info?.height ?? 1000};
+    });
+    int origW = origInfo['width'] ?? 1000;
+    int origH = origInfo['height'] ?? 1000;
+    
+    // 計算虛擬轉正後的 4K 解析度 (Rotated Orig)
+    int rotOrigW = origW;
+    int rotOrigH = origH;
+    if (rotation == 90 || rotation == 270) {
+       rotOrigW = origH;
+       rotOrigH = origW;
+    }
+    
+    double scaleX = rotOrigW / (modelMaxX - modelMinX > 0 ? modelMaxX - modelMinX : 1000);
+    double scaleY = rotOrigH / (modelMaxY - modelMinY > 0 ? modelMaxY - modelMinY : 1000);
 
-    List<String> processedChunks = await Isolate.run(() => _processAllChunksInIsolate({
-      'imageBytes': rotatedBytes,
-      'boxes': modelTextBoxes,
-      'modelMinY': modelMinY,
-      'modelMinX': modelMinX,
-      'modelMaxY': modelMaxY,
-      'modelMaxX': modelMaxX,
-    }));
+    List<String> processedChunks = [];
+    
+    for (var box in modelTextBoxes) {
+       // 1. 將 Gemini 的 0~1000 比例，投射到「轉正後的 4K 解析度」
+       int yminRot = ((box[0] - modelMinY) * scaleY).toInt();
+       int xminRot = ((box[1] - modelMinX) * scaleX).toInt();
+       int ymaxRot = ((box[2] - modelMinY) * scaleY).toInt();
+       int xmaxRot = ((box[3] - modelMinX) * scaleX).toInt();
+       
+       int padding = 50; // 原圖大，留多一點邊緣
+       yminRot = (yminRot - padding).clamp(0, rotOrigH);
+       xminRot = (xminRot - padding).clamp(0, rotOrigW);
+       ymaxRot = (ymaxRot + padding).clamp(0, rotOrigH);
+       xmaxRot = (xmaxRot + padding).clamp(0, rotOrigW);
+       
+       // 2. 將「轉正後的 4K 解析度」座標，反推回「原始未旋轉 4K 解析度」的絕對座標
+       int xminOrig = 0, yminOrig = 0, xmaxOrig = 0, ymaxOrig = 0;
+       
+       if (rotation == 0) {
+          xminOrig = xminRot; yminOrig = yminRot;
+          xmaxOrig = xmaxRot; ymaxOrig = ymaxRot;
+       } else if (rotation == 90) {
+          // 順時針轉 90 度：新 X = 原 Y，新 Y = 原 W - 原 X
+          // 反推：原 X = 新 Y，原 Y = 原 W - 新 X
+          yminOrig = xminRot;
+          ymaxOrig = xmaxRot;
+          xminOrig = rotOrigH - ymaxRot;
+          xmaxOrig = rotOrigH - yminRot;
+       } else if (rotation == 180) {
+          xminOrig = rotOrigW - xmaxRot;
+          xmaxOrig = rotOrigW - xminRot;
+          yminOrig = rotOrigH - ymaxRot;
+          ymaxOrig = rotOrigH - yminRot;
+       } else if (rotation == 270) {
+          // 順時針轉 270 度：新 X = 原 H - 原 Y，新 Y = 原 X
+          // 反推：原 X = 原 H - 新 Y，原 Y = 新 X
+          xminOrig = yminRot;
+          xmaxOrig = ymaxRot;
+          yminOrig = rotOrigW - xmaxRot;
+          ymaxOrig = rotOrigW - xminRot;
+       }
+       
+       // 3. 原生層局部裁切 (Native Crop) 避開 Dart OOM
+       int cropW = xmaxOrig - xminOrig;
+       int cropH = ymaxOrig - yminOrig;
+       if (cropW <= 0 || cropH <= 0) continue;
+       
+       final cropOption = ImageEditorOption();
+       cropOption.addOption(ClipOption(x: xminOrig, y: yminOrig, width: cropW, height: cropH));
+       // 不要由 Native 轉正，因為如果裁切後的圖很長，Native Rotate 在某些設備可能有 Bug，交給 Dart 處理小圖即可
+       
+       final Uint8List? croppedBytes = await ImageEditor.editImage(
+         image: originalBytes, 
+         imageEditorOption: cropOption
+       );
+       
+       if (croppedBytes != null) {
+          // 4. 將小塊高解析圖傳入 Isolate 進行轉正、USM、Sauvola 與閉運算
+          final processedBase64 = await Isolate.run(() => _processSmallChunkInIsolate({
+             'imageBytes': croppedBytes,
+             'rotation': rotation
+          }));
+          if (processedBase64.isNotEmpty) {
+             processedChunks.add(processedBase64);
+          }
+       }
+    }
 
-    onLog?.call('🚀 [Phase 3] 啟動異步 OCR 佇列，共 ${processedChunks.length} 塊');
+    onLog?.call('🚀 [Phase 3] 啟動異步 OCR 佇列 啟動異步 OCR 佇列，共 ${processedChunks.length} 塊');
     
     final String systemInstruction = '你是嚴格的OCR，只將文字、標點符號辨識出來，如果是標題請用{title}標記。沒有文字請輸出「沒有找到文字喔」。';
 
