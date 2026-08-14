@@ -534,11 +534,58 @@ class GeminiService {
          
          var cropped = img.copyCrop(decoded, x: xmin, y: ymin, width: cropW, height: cropH);
          
-         // 執行原有的閉運算與二值化 (從 _processIsolate 搬移過來的輕量呼叫，或直接傳給 _processIsolate)
-         // 因為我們已經在 Isolate 裡，可以直接呼叫 img.encodeJpg
-         // 這裡為了簡潔與相容，直接回傳編碼後的 base64，之後若有 Sauvola 可以在這加
+         // 步驟一：原尺寸灰階化 (Grayscale)
+         var grayImage = img.grayscale(cropped);
+         int cropWidth = grayImage.width;
+         int cropHeight = grayImage.height;
+
+         // 步驟二：建立全尺寸積分圖 (Integral Image)
+         List<int> integral = List<int>.filled(cropWidth * cropHeight, 0);
+         for (int y = 0; y < cropHeight; y++) {
+           int sum = 0;
+           for (int x = 0; x < cropWidth; x++) {
+             int pixelValue = grayImage.getPixel(x, y).r.toInt();
+             sum += pixelValue;
+             if (y == 0) {
+               integral[y * cropWidth + x] = sum;
+             } else {
+               integral[y * cropWidth + x] = integral[(y - 1) * cropWidth + x] + sum;
+             }
+           }
+         }
+
+         // 步驟三 & 步驟四：執行 Bradley-Roth 局部自適應二值化
+         int s = cropWidth ~/ 8; // 最大字體寬度的 1.2-1.5 倍
+         int s2 = s ~/ 2;
+         double t = 0.12; // 寬容度 0.10 到 0.15
+
+         for (int y = 0; y < cropHeight; y++) {
+           for (int x = 0; x < cropWidth; x++) {
+             int x1 = (x - s2).clamp(0, cropWidth - 1);
+             int x2 = (x + s2).clamp(0, cropWidth - 1);
+             int y1 = (y - s2).clamp(0, cropHeight - 1);
+             int y2 = (y + s2).clamp(0, cropHeight - 1);
+
+             int count = (x2 - x1 + 1) * (y2 - y1 + 1);
+             
+             int sum = integral[y2 * cropWidth + x2];
+             if (x1 > 0 && y1 > 0) sum += integral[(y1 - 1) * cropWidth + (x1 - 1)];
+             if (y1 > 0) sum -= integral[(y1 - 1) * cropWidth + x2];
+             if (x1 > 0) sum -= integral[y2 * cropWidth + (x1 - 1)];
+
+             int mean = sum ~/ count;
+             int pixelValue = grayImage.getPixel(x, y).r.toInt();
+
+             if (pixelValue < (mean * (1.0 - t))) {
+               grayImage.setPixelRgba(x, y, 0, 0, 0, 255);
+             } else {
+               grayImage.setPixelRgba(x, y, 255, 255, 255, 255);
+             }
+           }
+         }
          
-         chunks.add(base64Encode(img.encodeJpg(cropped, quality: 90)));
+         // 步驟五：直接輸出高畫質二值化圖
+         chunks.add(base64Encode(img.encodeJpg(grayImage, quality: 90)));
       }
       return chunks;
     });
