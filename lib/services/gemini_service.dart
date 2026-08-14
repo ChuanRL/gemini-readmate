@@ -6,7 +6,8 @@ import 'dart:isolate';
 import 'dart:math' as math;
 import 'package:dio/dio.dart';
 import 'package:image/image.dart' as img;
-import 'package:flutter_native_image/flutter_native_image.dart';
+import 'package:flutter_image_compress/flutter_image_compress.dart';
+import 'package:native_image_cropper/native_image_cropper.dart';
 import 'dart:io';
 import 'storage_service.dart';
 import 'model_selector_service.dart';
@@ -329,41 +330,28 @@ class GeminiService {
 
     onLog?.call('🔄 [Phase 1.5] 原生 Proxy Image 降維轉正中... (旋轉 $rotation 度)');
     
-    // 透過原生的 FlutterNativeImage 生成 Proxy，不載入 Dart RAM
-    ImageProperties properties = await FlutterNativeImage.getImageProperties(imagePath);
-    int origW = properties.width ?? 1000;
-    int origH = properties.height ?? 1000;
+    // 讀取原始 4K 檔案的 Header 獲取尺寸 (極低記憶體消耗)
+    final Uint8List originalCompressedBytes = await File(imagePath).readAsBytes();
+    final info = img.JpegDecoder().decodeInfo(originalCompressedBytes);
+    int origW = info?.width ?? 1000;
+    int origH = info?.height ?? 1000;
     
-    // 計算縮放以確保最大邊長不超過 1920
-    int targetW = origW;
-    int targetH = origH;
-    if (origW > 1920 || origH > 1920) {
-      if (origW > origH) {
-        targetW = 1920;
-        targetH = (origH * (1920 / origW)).toInt();
-      } else {
-        targetH = 1920;
-        targetW = (origW * (1920 / origH)).toInt();
-      }
-    }
-    
-    File proxyFile = await FlutterNativeImage.compressImage(
-      imagePath, 
+    // 使用 flutter_image_compress 進行原生降維與旋轉 (Zero-Copy OOM 防禦)
+    final Uint8List? proxyBytes = await FlutterImageCompress.compressWithFile(
+      imagePath,
+      minWidth: 1920,
+      minHeight: 1920,
       quality: 85,
-      targetWidth: targetW,
-      targetHeight: targetH
+      rotate: rotation,
     );
     
-    // 將 Proxy Image 轉正 (1920 尺寸在 Dart 中轉正大約只佔 14MB，安全不會 OOM)
-    final Uint8List proxyBytes = await proxyFile.readAsBytes();
-    final String rotatedBase64 = await Isolate.run(() {
-       img.Image? decoded = img.decodeImage(proxyBytes);
-       if (decoded == null) return base64Encode(proxyBytes);
-       if (rotation != 0) {
-         decoded = img.copyRotate(decoded, angle: rotation);
-       }
-       return base64Encode(img.encodeJpg(decoded, quality: 85));
-    });
+    if (proxyBytes == null) {
+      onLog?.call('⚠️ [Phase 1.5] 原生降維失敗');
+      yield {'isBook': false, 'text': ''};
+      return;
+    }
+    
+    final String rotatedBase64 = base64Encode(proxyBytes);
 
     onLog?.call('🔄 [Phase 2] OCR Layout: 精準分析排版與框選...');
     // --- 這裡會送出 phase2Instruction --- 
@@ -458,7 +446,7 @@ class GeminiService {
         modelTextBoxes.add([modelMinY, modelMinX, modelMaxY, modelMaxX]);
     }
 
-    onLog?.call('🔄 [Phase 2.5] 座標反向映射與原生高解析裁切中 (Zero-Copy 磁碟裁切)...');
+    onLog?.call('🔄 [Phase 2.5] 座標反向映射與原生高解析裁切中 (Zero-Copy 原生裁切)...');
     
     // 計算虛擬轉正後的 4K 解析度 (Rotated Orig)
     int rotOrigW = origW;
@@ -509,34 +497,34 @@ class GeminiService {
           ymaxOrig = rotOrigW - xminRot;
        }
        
-       // 3. 原生層局部裁切 (Native Crop) 避開 Dart OOM
+       // 3. 原生層局部裁切 (Native Crop) 傳入壓縮 bytes，避開 Dart Bitmap 記憶體溢出
        int cropW = xmaxOrig - xminOrig;
        int cropH = ymaxOrig - yminOrig;
        if (cropW <= 0 || cropH <= 0) continue;
        
-       File croppedFile = await FlutterNativeImage.cropImage(
-         imagePath, 
-         xminOrig, yminOrig, cropW, cropH
-       );
-       
-       final Uint8List croppedBytes = await croppedFile.readAsBytes();
-       
-       // 4. 將小塊高解析圖傳入 Isolate 進行轉正、USM、Sauvola 與閉運算
-       final processedBase64 = await Isolate.run(() => _processSmallChunkInIsolate({
-          'imageBytes': croppedBytes,
-          'rotation': rotation
-       }));
-       if (processedBase64.isNotEmpty) {
-          processedChunks.add(processedBase64);
-       }
-       
-       // 刪除暫存裁切檔
-       if (await croppedFile.exists()) {
-           await croppedFile.delete();
+       try {
+           final Uint8List croppedBytes = await NativeImageCropper.cropRect(
+             bytes: originalCompressedBytes,
+             x: xminOrig,
+             y: yminOrig,
+             width: cropW,
+             height: cropH,
+           );
+           
+           // 4. 將小塊高解析圖傳入 Isolate 進行轉正、USM、Sauvola 與閉運算
+           final processedBase64 = await Isolate.run(() => _processSmallChunkInIsolate({
+              'imageBytes': croppedBytes,
+              'rotation': rotation
+           }));
+           if (processedBase64.isNotEmpty) {
+              processedChunks.add(processedBase64);
+           }
+       } catch (e) {
+           onLog?.call('⚠️ 原生裁切失敗: $e');
        }
     }
 
-    onLog?.call('🚀 [Phase 3] 啟動異步 OCR 佇列 啟動異步 OCR 佇列 啟動異步 OCR 佇列，共 ${processedChunks.length} 塊');
+    onLog?.call('🚀 [Phase 3] 啟動異步 OCR 佇列 啟動異步 OCR 佇列 啟動異步 OCR 佇列 啟動異步 OCR 佇列，共 ${processedChunks.length} 塊');
     
     final String systemInstruction = 
       '你是一個精準的文字轉錄 OCR 引擎。\\n\\n'
