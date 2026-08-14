@@ -332,17 +332,19 @@ class GeminiService {
     onLog?.call('🔄 [Phase 1.5] 大方讀入整圖並生成 Proxy Image (旋轉 $rotation 度)...');
     
     // 依據長官指示：現代手機 6GB RAM 完全扛得住 4K 解碼，直接用 Isolate 原生處理
-    // WYSIWYG 原則：我們在這裡生成一張 1920px 且已經轉正的 Base Image。
-    // 這張圖片的 base64 會送給 Gemini 尋標，而它的實際 Bytes 則會被留下來當作後續裁切的「唯一基準圖」
+    // WYSIWYG 座標映射原則：我們在這裡生成一張 1920px 且已經轉正的 Proxy Image 送給 Gemini。
+    // 但為了「保留原始最高像素」給後續 OCR 二值化處理，我們回傳的是「轉正後的原始寬高 (origW, origH)」。
+    // 這樣 0~1000 的座標就能完美等比例放大回 4K 原圖，既不會錯位，也不會損失解析度。
     final Map<String, dynamic> proxyData = await Isolate.run(() {
       final bytes = File(imagePath).readAsBytesSync();
       var decoded = img.decodeImage(bytes);
-      if (decoded == null) return {'base64': '', 'w': 1000, 'h': 1000, 'proxy_bytes': Uint8List(0)};
+      if (decoded == null) return {'base64': '', 'w': 1000, 'h': 1000};
       
       if (rotation != 0) {
         decoded = img.copyRotate(decoded, angle: rotation);
       }
       
+      // 這是轉正後的「原始 4K 寬高」
       int origW = decoded.width;
       int origH = decoded.height;
       
@@ -362,9 +364,8 @@ class GeminiService {
       final proxyJpg = img.encodeJpg(proxy, quality: 85);
       return {
         'base64': base64Encode(proxyJpg),
-        'w': proxy.width,   // 記住：基準影像是這張 proxy 的寬高，不是 4K 原始寬高
-        'h': proxy.height,
-        'proxy_bytes': proxyJpg
+        'w': origW,   // 記住：回傳原始 4K 寬高，讓座標映射能還原回最高解析度
+        'h': origH,
       };
     });
     
@@ -505,14 +506,23 @@ class GeminiService {
 
     onLog?.call('🔄 [Phase 2.5] 擁抱現實：Isolate 直接裁切高解析大圖...');
     
+    // 取出原始 4K 圖片的寬高，作為 0~1000 的映射基準
+    int rotOrigW = proxyData['w'];
+    int rotOrigH = proxyData['h'];
+
     double scaleX = rotOrigW / (modelMaxX - modelMinX > 0 ? modelMaxX - modelMinX : 1000);
     double scaleY = rotOrigH / (modelMaxY - modelMinY > 0 ? modelMaxY - modelMinY : 1000);
-
-    final Uint8List proxyBytes = proxyData['proxy_bytes'];
     
     final List<String> processedChunks = await Isolate.run(() {
-      var decoded = img.decodeImage(proxyBytes); // 直接拿送給 Gemini 看的那張基準圖來切，絕對不會錯位
+      // 重新讀取硬碟中的「原始 4K 圖片」，絕不使用降維過的 proxyBytes
+      final bytes = File(imagePath).readAsBytesSync();
+      var decoded = img.decodeImage(bytes);
       if (decoded == null) return [];
+      
+      // 必須套用相同的旋轉，確保與 Gemini 看到的排版物理狀態 100% 吻合
+      if (rotation != 0) {
+        decoded = img.copyRotate(decoded, angle: rotation);
+      }
       
       List<String> chunks = [];
       for (var box in modelTextBoxes) {
