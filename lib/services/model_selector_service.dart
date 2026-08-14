@@ -63,9 +63,11 @@ class ModelSelectorService {
     if (!_isValidModel(modelJson)) return -9999.0;
 
     final String name = (modelJson['name'] ?? '').toString().toLowerCase();
-    double score = _extractVersion(name) * 100.0;
+    
+    // 嚴格依照指示：只留下有 tts 結尾的模型 (這會自動排除掉那些以 preview 結尾的不穩定模型)
+    if (!name.endsWith('tts')) return -9999.0;
 
-    // 根據 Google 2026.03 政策：TTS 將轉移至專屬端點
+    double score = _extractVersion(name) * 100.0;
     if (name.contains('tts')) {
       score += 5000.0; // 擁有 tts 字眼的專屬模型享有絕對優先權
     } else if (name.contains('live') || name.contains('voice')) {
