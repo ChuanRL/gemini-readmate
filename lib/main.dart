@@ -11,7 +11,7 @@ void main() async {
   
   // 讀取版本號，用於自訂美觀的橫幅
   final packageInfo = await PackageInfo.fromPlatform();
-  final versionStr = 'v${packageInfo.version}';
+  final versionStr = 'V${packageInfo.version}.${packageInfo.buildNumber}';
   
   runApp(ProviderScope(child: GeminiReadMateApp(versionStr: versionStr)));
 }
@@ -32,16 +32,36 @@ class GeminiReadMateApp extends StatelessWidget {
       builder: (context, child) {
         return Directionality(
           textDirection: TextDirection.ltr,
-          child: Banner(
-            location: BannerLocation.topEnd,
-            message: versionStr,
-            color: Colors.brown,
-            textStyle: const TextStyle(
-              color: Colors.white,
-              fontSize: 10.0,
-              fontWeight: FontWeight.w900,
-            ),
-            child: child ?? const SizedBox(),
+          child: Stack(
+            children: [
+              if (child != null) child,
+              SafeArea(
+                child: Align(
+                  alignment: Alignment.topRight,
+                  child: Padding(
+                    padding: const EdgeInsets.all(8.0),
+                    child: IgnorePointer(
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: Colors.brown.withOpacity(0.85),
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Text(
+                          versionStr,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 11,
+                            fontWeight: FontWeight.bold,
+                            decoration: TextDecoration.none,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
           ),
         );
       },
