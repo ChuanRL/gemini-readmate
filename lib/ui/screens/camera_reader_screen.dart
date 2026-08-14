@@ -239,8 +239,7 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
 
     try {
       final image = await _controller!.takePicture();
-      final bytes = await image.readAsBytes();
-      final base64Jpeg = base64Encode(bytes);
+      final imagePath = image.path;
 
       _addDebugLog('【階段一】開始影像辨識...');
       final stopwatch = Stopwatch()..start();
