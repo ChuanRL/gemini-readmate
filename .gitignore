@@ -1,4 +1,4 @@
 *.apk
-unupload/
+noupload/
 .agents/
 PRD.md

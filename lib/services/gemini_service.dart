@@ -489,7 +489,7 @@ class GeminiService {
         modelTextBoxes.add([modelMinY, modelMinX, modelMaxY, modelMaxX]);
     }
 
-    onLog?.call('🔄 [Phase 2] 本機準備裁切... (文字朝向邊緣: $textUpwardEdge, 將旋轉 $rotation 度)');
+    onLog?.call('🔄 [Phase 2] 本機準備裁切... (將旋轉 $rotation 度)');
 
     onLog?.call('🔄 [Phase 2] 背景執行緒裁切與影像處理中... (防卡頓，將旋轉 $rotation 度)');
 
