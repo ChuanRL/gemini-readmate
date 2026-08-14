@@ -390,34 +390,20 @@ class GeminiService {
 請分析這張圖片，並以 JSON 格式輸出：
 {
   "layout_analysis": {
-    "binding_direction": "rtl" // 直排為 rtl，橫排為 ltr
+    "binding_direction": "rtl", // 直排為 rtl，橫排為 ltr
+    "spine_x": 500 // 書脊 (Spine) 的 X 座標 (0-1000)，用來將畫面分為左右兩頁
   },
-  "model_max_x": 1000,
-  "model_max_y": 1000,
-  "model_min_x": 0,
-  "model_min_y": 0,
-  "right_page": [
+  "text_blocks": [
     {
-      "box": [ymin, xmin, ymax, xmax], // 該區塊的範圍 (0-1000)
-      "block_sequence": 1 // 閱讀順序 (1開始)
-    }
-  ],
-  "left_page": [
-    {
-      "box": [ymin, xmin, ymax, xmax], // 該區塊的範圍 (0-1000)
-      "block_sequence": 1 // 閱讀順序 (1開始)
+      "content_type": "text", // Enum ['text', 'illustration', 'background'] (CRITICAL: Only output boxes where this is 'text')
+      "preview_text": "小明走", // String (Extract the first 3 characters you see to prove it is text. If none, leave empty)
+      "box": [ymin, xmin, ymax, xmax] // 該區塊的範圍 (0-1000)
     }
   ]
 }
 
-【強制排除規則 - IGNORE ALL illustrations, drawings, and non-text graphical elements. ONLY extract text blocks.】
+【強制排除規則 - CRITICAL: You are an OCR extraction engine. You MUST IGNORE all illustrations, grass, animals, characters, and background art. ONLY output bounding boxes for actual readable text.】
 嚴格排除所有插畫、背景圖案、藤蔓、草地、邊框等非文字元素。如果你看到的是插圖，絕對不可以框選！
-
-【物理書脊錨點 (Spine Anchor)】
-這是一張跨頁圖片，中間有一條垂直的書脊（Spine）。請你先將畫面嚴格切割為左右兩半。
-對於直排注音書：
-1. 請將書脊右邊的所有文字框放入 `right_page` 陣列（這會先被閱讀）。
-2. 請將書脊左邊的所有文字框放入 `left_page` 陣列（這會後被閱讀）。
 
 請只輸出 JSON，不要有任何 Markdown 標記，不要有 ```json。
 ''';
@@ -450,97 +436,111 @@ class GeminiService {
     }
 
     String bindingDirection = layoutJson['layout_analysis']?['binding_direction']?.toString().toLowerCase() ?? 'ltr';
+    int spineX = layoutJson['layout_analysis']?['spine_x'] ?? 500;
 
-    int modelMaxX = layoutJson['model_max_x'] ?? 1000;
-    int modelMaxY = layoutJson['model_max_y'] ?? 1000;
-    int modelMinX = layoutJson['model_min_x'] ?? 0;
-    int modelMinY = layoutJson['model_min_y'] ?? 0;
+    List<dynamic> allBlocks = layoutJson['text_blocks'] ?? [];
     
-    
+    // 過濾掉非文字或沒有 box 的區塊
+    var validBlocks = allBlocks.where((b) {
+      if (b['box'] == null || b['box'].length != 4) return false;
+      if (b['content_type'] != 'text') return false;
+      String preview = b['preview_text']?.toString() ?? '';
+      if (preview.trim().isEmpty) return false;
+      return true;
+    }).toList();
+
+    List<dynamic> rightPage = [];
+    List<dynamic> leftPage = [];
+
+    for (var b in validBlocks) {
+      int xmin = b['box'][1];
+      int xmax = b['box'][3];
+      int centerX = (xmin + xmax) ~/ 2;
+      if (centerX > spineX) {
+        rightPage.add(b);
+      } else {
+        leftPage.add(b);
+      }
+    }
 
     List<List<int>> modelTextBoxes = [];
     
     // Deterministic Sorting: 由 Dart 重新掌控排序權
     void processPage(List<dynamic> pageBlocks) {
-      // 過濾掉無效的 block
-      var validBlocks = pageBlocks.where((b) => b['box'] != null && b['box'].length == 4).toList();
-      
-      // 直排中文：針對每一個 Bounding Box 的 xmax (右邊界)，強迫將 xmax 數值越大的（越靠右的句子），排在越前面
       if (bindingDirection == 'rtl') {
-        validBlocks.sort((a, b) {
+        pageBlocks.sort((a, b) {
           int xmaxA = a['box'][3];
           int xmaxB = b['box'][3];
-          return xmaxB.compareTo(xmaxA); // 降冪：越右邊 (數值越大) 越前面
+          return xmaxB.compareTo(xmaxA); // 降冪：越右邊越前面
         });
       } else {
-        // 橫排英文/中文：針對每一個 Bounding Box 的 ymin (上邊界)，強迫將 ymin 數值越小的（越靠上的句子），排在越前面
-        validBlocks.sort((a, b) {
+        pageBlocks.sort((a, b) {
           int yminA = a['box'][0];
           int yminB = b['box'][0];
-          return yminA.compareTo(yminB);
+          return yminA.compareTo(yminB); // 升冪：越上面越前面
         });
       }
-      
-      for (var tb in validBlocks) {
+      for (var tb in pageBlocks) {
         modelTextBoxes.add(List<int>.from(tb['box']));
       }
     }
     
-    List<dynamic> rightPage = layoutJson['right_page'] ?? [];
-    List<dynamic> leftPage = layoutJson['left_page'] ?? [];
-    
-    // 永遠先讀 right_page 再讀 left_page (假設是直排書)
+    // 直排書先讀右頁，橫排書先讀左頁
     if (bindingDirection == 'rtl') {
       processPage(rightPage);
       processPage(leftPage);
     } else {
-      // 橫排書是左翻，先讀 left 再讀 right
       processPage(leftPage);
       processPage(rightPage);
     }
-    
+
     if (modelTextBoxes.isEmpty) {
         onLog?.call('⚠️ 尋標完全失敗，保留全圖');
-        modelTextBoxes.add([modelMinY, modelMinX, modelMaxY, modelMaxX]);
+        modelTextBoxes.add([0, 0, 1000, 1000]);
     }
 
     onLog?.call('🔄 [Phase 2.5] 擁抱現實：Isolate 直接裁切高解析大圖...');
     
     // 取出原始 4K 圖片的寬高，作為 0~1000 的映射基準 (已在上方宣告 rotOrigW, rotOrigH)
 
-    double scaleX = rotOrigW / (modelMaxX - modelMinX > 0 ? modelMaxX - modelMinX : 1000);
-    double scaleY = rotOrigH / (modelMaxY - modelMinY > 0 ? modelMaxY - modelMinY : 1000);
-    
     final List<String> processedChunks = await Isolate.run(() {
       // 重新讀取硬碟中的「原始 4K 圖片」，絕不使用降維過的 proxyBytes
       final bytes = File(imagePath).readAsBytesSync();
       var decoded = img.decodeImage(bytes);
       if (decoded == null) return [];
       
-      // 必須套用相同的旋轉，確保與 Gemini 看到的排版物理狀態 100% 吻合
-      if (rotation != 0) {
-        decoded = img.copyRotate(decoded, angle: rotation);
-      }
+      // ⚠️ 絕對不要在這裡對整張圖旋轉，否則會與 Gemini 的視角錯位
       
       List<String> chunks = [];
       for (var box in modelTextBoxes) {
-         // 完全準確的座標映射 (因為 scale 變數是基於 proxy 算的)
-         int ymin = ((box[0] - modelMinY) * scaleY).toInt();
-         int xmin = ((box[1] - modelMinX) * scaleX).toInt();
-         int ymax = ((box[2] - modelMinY) * scaleY).toInt();
-         int xmax = ((box[3] - modelMinX) * scaleX).toInt();
+         // 完全準確的絕對座標映射 (Gemini 給的 0-1000 轉換為原圖真實像素)
+         int ymin = ((box[0] / 1000.0) * rotOrigH).toInt();
+         int xmin = ((box[1] / 1000.0) * rotOrigW).toInt();
+         int ymax = ((box[2] / 1000.0) * rotOrigH).toInt();
+         int xmax = ((box[3] / 1000.0) * rotOrigW).toInt();
          
-         int padding = 20; // 基於 1080p 的 padding，不用太大
-         ymin = (ymin - padding).clamp(0, rotOrigH);
-         xmin = (xmin - padding).clamp(0, rotOrigW);
-         ymax = (ymax + padding).clamp(0, rotOrigH);
-         xmax = (xmax + padding).clamp(0, rotOrigW);
+         // 動態安全留白 (Dynamic Padding) - 15%
+         int boxWidth = xmax - xmin;
+         int boxHeight = ymax - ymin;
+         int padX = (boxWidth * 0.15).toInt();
+         int padY = (boxHeight * 0.15).toInt();
+         
+         ymin = (ymin - padY).clamp(0, rotOrigH - 1);
+         xmin = (xmin - padX).clamp(0, rotOrigW - 1);
+         ymax = (ymax + padY).clamp(0, rotOrigH - 1);
+         xmax = (xmax + padX).clamp(0, rotOrigW - 1);
          
          int cropW = xmax - xmin;
          int cropH = ymax - ymin;
          if (cropW <= 0 || cropH <= 0) continue;
          
+         // 1. 先從「未旋轉」的高畫質原圖上切下
          var cropped = img.copyCrop(decoded, x: xmin, y: ymin, width: cropW, height: cropH);
+         
+         // 2. 對切下來的小圖進行旋轉，保護傾斜文字的邊角
+         if (rotation != 0) {
+           cropped = img.copyRotate(cropped, angle: rotation);
+         }
          
          // 步驟一：原尺寸灰階化 (Grayscale)
          var grayImage = img.grayscale(cropped);
