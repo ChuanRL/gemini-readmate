@@ -800,7 +800,7 @@ class GeminiService {
       int retries = 0;
       bool modelSuccess = false;
       
-      while (retries < 2 && !modelSuccess) {
+      while (retries < 3 && !modelSuccess) {
         try {
           final url = Uri.parse('$baseUrl/models/$modelName:generateContent?key=$apiKey');
           final response = await dio.post(url.toString(), cancelToken: _cancelToken, data: requestPayload);
@@ -840,8 +840,8 @@ class GeminiService {
           modelSuccess = true;
           break; // 成功，跳出 retry 迴圈
         } catch (e) {
-          if (e.toString().contains('429') && retries == 0) {
-            onLog?.call('⚠️ 模型 $modelName 遭遇 429 Rate Limit，等待 5 秒後重試...');
+          if (e.toString().contains('429') && retries < 2) {
+            onLog?.call('⚠️ 模型 $modelName 遭遇 429 Rate Limit，等待 5 秒後重試 (第 ${retries + 1} 次重試)...');
             await Future.delayed(const Duration(seconds: 5));
             retries++;
             continue;

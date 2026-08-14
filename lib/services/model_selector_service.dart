@@ -64,8 +64,8 @@ class ModelSelectorService {
 
     final String name = (modelJson['name'] ?? '').toString().toLowerCase();
     
-    // 嚴格依照指示：只留下有 tts 結尾的模型 (這會自動排除掉那些以 preview 結尾的不穩定模型)
-    if (!name.endsWith('tts')) return -9999.0;
+    // 嚴格依照指示：只留下帶有 tts 的模型
+    if (!name.contains('tts')) return -9999.0;
 
     double score = _extractVersion(name) * 100.0;
     if (name.contains('tts')) {
