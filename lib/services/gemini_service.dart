@@ -292,70 +292,59 @@ class GeminiService {
         }
       }
 
-      // 6. 神級影像前處理 (Adobe Scan 等級 + OCR 斷筆救星)
+      // 6. Bradley-Roth 局部自適應二值化 (解決反光與保留注音)
       
-      // 6-1. HSV 降噪與【暗部保護】
-      for (var p in cropped) {
-        num r = p.r;
-        num g = p.g;
-        num b = p.b;
-        num maxC = math.max(r, math.max(g, b));
-        num minC = math.min(r, math.min(g, b));
-        double s = maxC == 0 ? 0 : (maxC - minC) / maxC;
-        num v = maxC; 
-        
-        if (s > 0.35 && v > 120) {
-          p.setRgb(255, 255, 255); 
-        }
-      }
+      // 6-1. 轉灰階
+      var grayImage = img.grayscale(cropped.clone());
+      int cropWidth = grayImage.width;
+      int cropHeight = grayImage.height;
 
-      // 6-2. 灰階化
-      var grayImage = img.grayscale(cropped);
-
-      // 6-3. 快速背景估計
-      int smallWidth = grayImage.width ~/ 4;
-      if (smallWidth == 0) smallWidth = 1;
-      var smallImage = img.copyResize(grayImage, width: smallWidth);
-      var bgSmall = img.gaussianBlur(smallImage, radius: 4);
-      var backgroundMap = img.copyResize(bgSmall, width: grayImage.width, height: grayImage.height);
-
-      // 6-4. 背景除法與【柔和截斷】
-      for (int y = 0; y < grayImage.height; y++) {
-        for (int x = 0; x < grayImage.width; x++) {
-          num orig = grayImage.getPixel(x, y).r;
-          
-          num bg = backgroundMap.getPixel(x, y).r + 30; // 提亮背景防光暈
-          if (bg > 255) bg = 255;
-          if (bg == 0) bg = 1; 
-          
-          num result = (orig / bg) * 255.0;
-          
-          if (result > 190) { 
-            result = 255;
-          } else if (result < 120) { 
-            result = 0;
-          }
-          
-          grayImage.setPixelRgba(x, y, result, result, result, 255);
-        }
-      }
-
-      // 6-5. 【關鍵 OCR 救星】：字體加粗 (黑點擴張)
-      var finalImage = grayImage.clone();
-      for (int y = 1; y < grayImage.height - 1; y++) {
-        for (int x = 1; x < grayImage.width - 1; x++) {
-          if (grayImage.getPixel(x, y).r > 0) {
-            num top = grayImage.getPixel(x, y - 1).r;
-            num bottom = grayImage.getPixel(x, y + 1).r;
-            num left = grayImage.getPixel(x - 1, y).r;
-            num right = grayImage.getPixel(x + 1, y).r;
-            
-            if (top == 0 || bottom == 0 || left == 0 || right == 0) {
-               finalImage.setPixelRgba(x, y, 0, 0, 0, 255);
-            }
+      // 6-2. 建立積分圖 (Integral Image)
+      List<int> integral = List<int>.filled(cropWidth * cropHeight, 0);
+      
+      for (int y = 0; y < cropHeight; y++) {
+        int sum = 0;
+        for (int x = 0; x < cropWidth; x++) {
+          int pixelValue = grayImage.getPixel(x, y).r.toInt();
+          sum += pixelValue;
+          if (y == 0) {
+            integral[y * cropWidth + x] = sum;
+          } else {
+            integral[y * cropWidth + x] = integral[(y - 1) * cropWidth + x] + sum;
           }
         }
       }
+
+      // 6-3. Bradley-Roth 判定
+      int s = cropWidth ~/ 8; 
+      int s2 = s ~/ 2;
+      double t = 0.12; 
+
+      for (int y = 0; y < cropHeight; y++) {
+        for (int x = 0; x < cropWidth; x++) {
+          int x1 = (x - s2).clamp(0, cropWidth - 1);
+          int x2 = (x + s2).clamp(0, cropWidth - 1);
+          int y1 = (y - s2).clamp(0, cropHeight - 1);
+          int y2 = (y + s2).clamp(0, cropHeight - 1);
+
+          int count = (x2 - x1 + 1) * (y2 - y1 + 1);
+          
+          int sum = integral[y2 * cropWidth + x2];
+          if (x1 > 0 && y1 > 0) sum += integral[(y1 - 1) * cropWidth + (x1 - 1)];
+          if (y1 > 0) sum -= integral[(y1 - 1) * cropWidth + x2];
+          if (x1 > 0) sum -= integral[y2 * cropWidth + (x1 - 1)];
+
+          int mean = sum ~/ count;
+          int pixelValue = grayImage.getPixel(x, y).r.toInt();
+
+          if (pixelValue < (mean * (1.0 - t))) {
+            grayImage.setPixelRgba(x, y, 0, 0, 0, 255);
+          } else {
+            grayImage.setPixelRgba(x, y, 255, 255, 255, 255);
+          }
+        }
+      }
+      var finalImage = grayImage;
 
       final bytes = img.encodeJpg(finalImage, quality: 90);
       chunkBase64List.add(base64Encode(bytes));
