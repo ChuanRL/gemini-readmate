@@ -437,7 +437,10 @@ class GeminiService {
     onLog?.call('🔄 [Phase 1] Pre-Rotation: 偵測圖片旋轉角度...');
     
     final phase1Instruction = 
-      'Analyze this image of a book page. Determine the exact clockwise rotation needed to make the text perfectly upright and readable. Output a JSON with a single key `rotation_degrees` (integer 0-359).';
+      'Analyze this image of a book page. The page might be skewed or rotated. '
+      'Find the main text area and output the coordinates of its 4 corners to help determine rotation. '
+      'Output a JSON exactly like this: {"top_left": [x, y], "top_right": [x, y], "bottom_right": [x, y], "bottom_left": [x, y]}. '
+      'Coordinates should be normalized integers 0-1000.';
 
     int rotation = 0;
     try {
@@ -461,7 +464,20 @@ class GeminiService {
       );
       final text = p1Response.data['candidates'][0]['content']['parts'][0]['text'] as String;
       final layoutJson = jsonDecode(text);
-      rotation = layoutJson['rotation_degrees'] ?? 0;
+      
+      List<dynamic> tl = layoutJson['top_left'] ?? [0, 0];
+      List<dynamic> tr = layoutJson['top_right'] ?? [1000, 0];
+      
+      double dx = (tr[0] - tl[0]).toDouble();
+      double dy = (tr[1] - tl[1]).toDouble();
+      
+      if (dx != 0 || dy != 0) {
+        double angleRad = math.atan2(dy, dx);
+        rotation = (angleRad * 180 / math.pi).round();
+        // 修正負角度或奇怪的角度，將其正規化至 0-359
+        rotation = (rotation + 360) % 360;
+        onLog?.call('✅ 由角落座標計算出旋轉角度: $rotation 度');
+      }
     } catch (e) {
       onLog?.call('⚠️ [Phase 1] 測量角度失敗，預設不旋轉: $e');
     }
@@ -644,100 +660,109 @@ class GeminiService {
 
     final controller = StreamController<Map<String, dynamic>>();
 
-    Future.wait(processedChunks.asMap().entries.map((entry) async {
-      int i = entry.key;
-      String chunkBase64 = entry.value;
-      if (chunkBase64.isEmpty) return;
+    Future<void> processChunksWithRateLimit() async {
+      for (int i = 0; i < processedChunks.length; i++) {
+        String chunkBase64 = processedChunks[i];
+        if (chunkBase64.isEmpty) continue;
 
-      onLog?.call('▶️ 發送 Chunk ${i + 1} / ${processedChunks.length} (併發)');
+        onLog?.call('▶️ 發送 Chunk ${i + 1} / ${processedChunks.length} (RPM限流發送)');
 
-      // --- 偵錯用：將送給 OCR 的圖片儲存到 Download/unupload ---
-      try {
-        final dir = Directory('/storage/emulated/0/Download/unupload');
-        if (!await dir.exists()) {
-          await dir.create(recursive: true);
+        // --- 偵錯用：將送給 OCR 的圖片儲存到 Download/unupload ---
+        try {
+          final dir = Directory('/storage/emulated/0/Download/unupload');
+          if (!await dir.exists()) {
+            await dir.create(recursive: true);
+          }
+          final file = File('${dir.path}/ocr_chunk_${DateTime.now().millisecondsSinceEpoch}_$i.jpg');
+          await file.writeAsBytes(base64Decode(chunkBase64));
+          onLog?.call('📁 已儲存 OCR 裁切圖: ${file.path}');
+        } catch (e) {
+          onLog?.call('⚠️ 無法儲存裁切圖: $e');
         }
-        final file = File('${dir.path}/ocr_chunk_${DateTime.now().millisecondsSinceEpoch}_$i.jpg');
-        await file.writeAsBytes(base64Decode(chunkBase64));
-        onLog?.call('📁 已儲存 OCR 裁切圖: ${file.path}');
-      } catch (e) {
-        onLog?.call('⚠️ 無法儲存裁切圖: $e');
-      }
-      // --------------------------------------------------------
+        // --------------------------------------------------------
 
-      bool success = false;
-      List<Map<String, dynamic>> chunkBlocks = [];
+        bool success = false;
+        List<Map<String, dynamic>> chunkBlocks = [];
 
-      try {
-        final response = await _executeWithFallback(
-          dio: dio,
-          topModels: topModels,
-          apiKey: apiKey,
-          data: {
-            "system_instruction": {
-              "parts": [
-                {"text": systemInstruction}
-              ]
-            },
-            "contents": [
-              {
-                "role": "user",
+        try {
+          final response = await _executeWithFallback(
+            dio: dio,
+            topModels: topModels,
+            apiKey: apiKey,
+            data: {
+              "system_instruction": {
                 "parts": [
-                  {"inlineData": {"mimeType": "image/jpeg", "data": chunkBase64}}
+                  {"text": systemInstruction}
                 ]
+              },
+              "contents": [
+                {
+                  "role": "user",
+                  "parts": [
+                    {"inlineData": {"mimeType": "image/jpeg", "data": chunkBase64}}
+                  ]
+                }
+              ],
+              "generationConfig": {
+                "temperature": 0.0,
+                "topP": 1.0,
+                "topK": 1,
+                "responseMimeType": "text/plain"
               }
-            ],
-            "generationConfig": {
-              "temperature": 0.0,
-              "topP": 1.0,
-              "topK": 1,
-              "responseMimeType": "text/plain"
-            }
-          },
-          onLog: onLog
-        );
+            },
+            onLog: onLog
+          );
 
-        final List<dynamic>? candidates = response.data['candidates'];
-        if (candidates == null || candidates.isEmpty) {
-          throw Exception('API 沒有回傳 candidates 陣列，可能是模型拒絕回答或結構異常');
+          final List<dynamic>? candidates = response.data['candidates'];
+          if (candidates == null || candidates.isEmpty) {
+            throw Exception('API 沒有回傳 candidates 陣列，可能是模型拒絕回答或結構異常');
+          }
+          final content = candidates[0]['content'];
+          if (content == null) {
+            throw Exception('API 回傳的 candidates 缺乏 content');
+          }
+          final List<dynamic>? parts = content['parts'];
+          if (parts == null || parts.isEmpty) {
+            throw Exception('API 回傳的 content 缺乏 parts');
+          }
+          final String text = parts[0]['text']?.toString() ?? '';
+          
+          if (text.trim() == '[NO_TEXT]' || text.trim().isEmpty) {
+            onLog?.call('✅ Chunk ${i + 1} 辨識為無文字區域，已跳過');
+          } else {
+            chunkBlocks.add({
+              'block_type': text.contains('{title}') ? 'TITLE' : 'STORY_TEXT',
+              'text': text.replaceAll('{title}', '').trim()
+            });
+            success = true;
+            onLog?.call('✅ Chunk ${i + 1} 辨識成功');
+          }
+        } catch (e) {
+          onLog?.call('❌ Chunk ${i + 1} 辨識失敗 ($e)');
         }
-        final content = candidates[0]['content'];
-        if (content == null) {
-          throw Exception('API 回傳的 candidates 缺乏 content');
+
+        if (chunkBlocks.isNotEmpty) {
+          controller.add({
+            'isBook': true,
+            'blocks': chunkBlocks,
+            'chunkIndex': i,
+            'totalChunks': processedChunks.length
+          });
         }
-        final List<dynamic>? parts = content['parts'];
-        if (parts == null || parts.isEmpty) {
-          throw Exception('API 回傳的 content 缺乏 parts');
-        }
-        final String text = parts[0]['text']?.toString() ?? '';
         
-        if (text.trim() == '[NO_TEXT]' || text.trim().isEmpty) {
-          onLog?.call('✅ Chunk ${i + 1} 辨識為無文字區域，已跳過');
-          return; // 併發迴圈內使用 return
+        // --- 15 RPM Rate Limiting ---
+        // 為了避免觸發 429 限制 (每分鐘 15 次，約每 4 秒 1 次)，在最後一個 chunk 以外皆強制等待
+        if (i < processedChunks.length - 1) {
+          onLog?.call('⏳ 等待 4.1 秒以符合 15 RPM 限制...');
+          await Future.delayed(const Duration(milliseconds: 4100));
         }
-
-        chunkBlocks.add({
-          'block_type': text.contains('{title}') ? 'TITLE' : 'STORY_TEXT',
-          'text': text.replaceAll('{title}', '').trim()
-        });
-        success = true;
-        onLog?.call('✅ Chunk ${i + 1} 辨識成功');
-      } catch (e) {
-        onLog?.call('❌ Chunk ${i + 1} 辨識失敗 ($e)');
-        // 不再塞入錯誤字眼，僅留在 Log 中除錯，保持文字陣列乾淨
       }
-
-      if (chunkBlocks.isNotEmpty) {
-        controller.add({
-          'isBook': true,
-          'blocks': chunkBlocks,
-          'chunkIndex': i,
-          'totalChunks': processedChunks.length
-        });
-      }
-    })).then((_) {
+      
       controller.close();
-    });
+    }
+    
+    // 啟動循序處理
+    processChunksWithRateLimit();
 
     yield* controller.stream;
   }
