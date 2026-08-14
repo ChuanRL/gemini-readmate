@@ -11,6 +11,138 @@ import 'package:image/image.dart' as img;
 import 'dart:io';
 import 'storage_service.dart';
 import 'model_selector_service.dart';
+import 'package:flutter_tts/flutter_tts.dart';
+
+// --- 避免 Isolate 捕捉 async* 上下文的頂層輔助函數 ---
+FutureOr<R> Function() _createTask<T, R>(T payload, R Function(T) handler) {
+  return () => handler(payload);
+}
+
+Map<String, dynamic> _isolatePhase15(Map<String, dynamic> args) {
+  final String imagePath = args['imagePath'];
+  final int rotation = args['rotation'];
+  
+  final bytes = File(imagePath).readAsBytesSync();
+  var decoded = img.decodeImage(bytes);
+  if (decoded == null) return {'base64': '', 'w': 1000, 'h': 1000};
+  
+  if (rotation != 0) {
+    decoded = img.copyRotate(decoded, angle: rotation);
+  }
+  
+  int origW = decoded.width;
+  int origH = decoded.height;
+  int targetW = origW;
+  int targetH = origH;
+  if (origW > 1920 || origH > 1920) {
+    if (origW > origH) {
+      targetW = 1920;
+      targetH = (origH * (1920 / origW)).toInt();
+    } else {
+      targetH = 1920;
+      targetW = (origW * (1920 / origH)).toInt();
+    }
+  }
+  
+  var proxy = img.copyResize(decoded, width: targetW, height: targetH);
+  final proxyJpg = img.encodeJpg(proxy, quality: 85);
+  return {
+    'base64': base64Encode(proxyJpg),
+    'w': origW,
+    'h': origH,
+  };
+}
+
+List<String> _isolatePhase25(Map<String, dynamic> args) {
+  final String imagePath = args['imagePath'];
+  final List<List<int>> modelTextBoxes = args['modelTextBoxes'];
+  final int rotOrigH = args['rotOrigH'];
+  final int rotOrigW = args['rotOrigW'];
+  final int rotation = args['rotation'];
+
+  final bytes = File(imagePath).readAsBytesSync();
+  var decoded = img.decodeImage(bytes);
+  if (decoded == null) return [];
+  
+  List<String> chunks = [];
+  for (var box in modelTextBoxes) {
+     int ymin = ((box[0] / 1000.0) * rotOrigH).toInt();
+     int xmin = ((box[1] / 1000.0) * rotOrigW).toInt();
+     int ymax = ((box[2] / 1000.0) * rotOrigH).toInt();
+     int xmax = ((box[3] / 1000.0) * rotOrigW).toInt();
+     
+     int boxWidth = xmax - xmin;
+     int boxHeight = ymax - ymin;
+     int padX = (boxWidth * 0.15).toInt();
+     int padY = (boxHeight * 0.15).toInt();
+     
+     ymin = (ymin - padY).clamp(0, rotOrigH - 1);
+     xmin = (xmin - padX).clamp(0, rotOrigW - 1);
+     ymax = (ymax + padY).clamp(0, rotOrigH - 1);
+     xmax = (xmax + padX).clamp(0, rotOrigW - 1);
+     
+     int cropW = xmax - xmin;
+     int cropH = ymax - ymin;
+     if (cropW <= 0 || cropH <= 0) continue;
+     
+     var cropped = img.copyCrop(decoded, x: xmin, y: ymin, width: cropW, height: cropH);
+     
+     if (rotation != 0) {
+       cropped = img.copyRotate(cropped, angle: rotation);
+     }
+     
+     var grayImage = img.grayscale(cropped);
+     int cropWidth = grayImage.width;
+     int cropHeight = grayImage.height;
+
+     List<int> integral = List<int>.filled(cropWidth * cropHeight, 0);
+     for (int y = 0; y < cropHeight; y++) {
+       int sum = 0;
+       for (int x = 0; x < cropWidth; x++) {
+         int pixelValue = grayImage.getPixel(x, y).r.toInt();
+         sum += pixelValue;
+         if (y == 0) {
+           integral[y * cropWidth + x] = sum;
+         } else {
+           integral[y * cropWidth + x] = integral[(y - 1) * cropWidth + x] + sum;
+         }
+       }
+     }
+
+     int s = cropWidth ~/ 8;
+     int s2 = s ~/ 2;
+     double t = 0.12; 
+
+     for (int y = 0; y < cropHeight; y++) {
+       for (int x = 0; x < cropWidth; x++) {
+         int x1 = (x - s2).clamp(0, cropWidth - 1);
+         int x2 = (x + s2).clamp(0, cropWidth - 1);
+         int y1 = (y - s2).clamp(0, cropHeight - 1);
+         int y2 = (y + s2).clamp(0, cropHeight - 1);
+
+         int count = (x2 - x1 + 1) * (y2 - y1 + 1);
+         
+         int sum = integral[y2 * cropWidth + x2];
+         if (x1 > 0 && y1 > 0) sum += integral[(y1 - 1) * cropWidth + (x1 - 1)];
+         if (y1 > 0) sum -= integral[(y1 - 1) * cropWidth + x2];
+         if (x1 > 0) sum -= integral[y2 * cropWidth + (x1 - 1)];
+
+         int mean = sum ~/ count;
+         int pixelValue = grayImage.getPixel(x, y).r.toInt();
+
+         if (pixelValue < (mean * (1.0 - t))) {
+           grayImage.setPixelRgba(x, y, 0, 0, 0, 255);
+         } else {
+           grayImage.setPixelRgba(x, y, 255, 255, 255, 255);
+         }
+       }
+     }
+     
+     chunks.add(base64Encode(img.encodeJpg(grayImage, quality: 90)));
+  }
+  return chunks;
+}
+// -----------------------------------------------------------
 
 /// Gemini 服務層 (2026 終極版面裁切與自動切塊架構)：
 /// 1. Phase 1: 雙層尋標 (page_box, text_box) 與智能切塊 (任意角度旋轉)
@@ -335,39 +467,10 @@ class GeminiService {
     // WYSIWYG 座標映射原則：我們在這裡生成一張 1920px 且已經轉正的 Proxy Image 送給 Gemini。
     // 但為了「保留原始最高像素」給後續 OCR 二值化處理，我們回傳的是「轉正後的原始寬高 (origW, origH)」。
     // 這樣 0~1000 的座標就能完美等比例放大回 4K 原圖，既不會錯位，也不會損失解析度。
-    final Map<String, dynamic> proxyData = await Isolate.run(() {
-      final bytes = File(imagePath).readAsBytesSync();
-      var decoded = img.decodeImage(bytes);
-      if (decoded == null) return {'base64': '', 'w': 1000, 'h': 1000};
-      
-      if (rotation != 0) {
-        decoded = img.copyRotate(decoded, angle: rotation);
-      }
-      
-      // 這是轉正後的「原始 4K 寬高」
-      int origW = decoded.width;
-      int origH = decoded.height;
-      
-      int targetW = origW;
-      int targetH = origH;
-      if (origW > 1920 || origH > 1920) {
-        if (origW > origH) {
-          targetW = 1920;
-          targetH = (origH * (1920 / origW)).toInt();
-        } else {
-          targetH = 1920;
-          targetW = (origW * (1920 / origH)).toInt();
-        }
-      }
-      
-      var proxy = img.copyResize(decoded, width: targetW, height: targetH);
-      final proxyJpg = img.encodeJpg(proxy, quality: 85);
-      return {
-        'base64': base64Encode(proxyJpg),
-        'w': origW,   // 記住：回傳原始 4K 寬高，讓座標映射能還原回最高解析度
-        'h': origH,
-      };
-    });
+    final Map<String, dynamic> proxyData = await Isolate.run(_createTask({
+      'imagePath': imagePath,
+      'rotation': rotation,
+    }, _isolatePhase15));
     
     
     final String rotatedBase64 = proxyData['base64'];
@@ -503,100 +606,13 @@ class GeminiService {
     
     // 取出原始 4K 圖片的寬高，作為 0~1000 的映射基準 (已在上方宣告 rotOrigW, rotOrigH)
 
-    final List<String> processedChunks = await Isolate.run(() {
-      // 重新讀取硬碟中的「原始 4K 圖片」，絕不使用降維過的 proxyBytes
-      final bytes = File(imagePath).readAsBytesSync();
-      var decoded = img.decodeImage(bytes);
-      if (decoded == null) return [];
-      
-      // ⚠️ 絕對不要在這裡對整張圖旋轉，否則會與 Gemini 的視角錯位
-      
-      List<String> chunks = [];
-      for (var box in modelTextBoxes) {
-         // 完全準確的絕對座標映射 (Gemini 給的 0-1000 轉換為原圖真實像素)
-         int ymin = ((box[0] / 1000.0) * rotOrigH).toInt();
-         int xmin = ((box[1] / 1000.0) * rotOrigW).toInt();
-         int ymax = ((box[2] / 1000.0) * rotOrigH).toInt();
-         int xmax = ((box[3] / 1000.0) * rotOrigW).toInt();
-         
-         // 動態安全留白 (Dynamic Padding) - 15%
-         int boxWidth = xmax - xmin;
-         int boxHeight = ymax - ymin;
-         int padX = (boxWidth * 0.15).toInt();
-         int padY = (boxHeight * 0.15).toInt();
-         
-         ymin = (ymin - padY).clamp(0, rotOrigH - 1);
-         xmin = (xmin - padX).clamp(0, rotOrigW - 1);
-         ymax = (ymax + padY).clamp(0, rotOrigH - 1);
-         xmax = (xmax + padX).clamp(0, rotOrigW - 1);
-         
-         int cropW = xmax - xmin;
-         int cropH = ymax - ymin;
-         if (cropW <= 0 || cropH <= 0) continue;
-         
-         // 1. 先從「未旋轉」的高畫質原圖上切下
-         var cropped = img.copyCrop(decoded, x: xmin, y: ymin, width: cropW, height: cropH);
-         
-         // 2. 對切下來的小圖進行旋轉，保護傾斜文字的邊角
-         if (rotation != 0) {
-           cropped = img.copyRotate(cropped, angle: rotation);
-         }
-         
-         // 步驟一：原尺寸灰階化 (Grayscale)
-         var grayImage = img.grayscale(cropped);
-         int cropWidth = grayImage.width;
-         int cropHeight = grayImage.height;
-
-         // 步驟二：建立全尺寸積分圖 (Integral Image)
-         List<int> integral = List<int>.filled(cropWidth * cropHeight, 0);
-         for (int y = 0; y < cropHeight; y++) {
-           int sum = 0;
-           for (int x = 0; x < cropWidth; x++) {
-             int pixelValue = grayImage.getPixel(x, y).r.toInt();
-             sum += pixelValue;
-             if (y == 0) {
-               integral[y * cropWidth + x] = sum;
-             } else {
-               integral[y * cropWidth + x] = integral[(y - 1) * cropWidth + x] + sum;
-             }
-           }
-         }
-
-         // 步驟三 & 步驟四：執行 Bradley-Roth 局部自適應二值化
-         int s = cropWidth ~/ 8; // 最大字體寬度的 1.2-1.5 倍
-         int s2 = s ~/ 2;
-         double t = 0.12; // 寬容度 0.10 到 0.15
-
-         for (int y = 0; y < cropHeight; y++) {
-           for (int x = 0; x < cropWidth; x++) {
-             int x1 = (x - s2).clamp(0, cropWidth - 1);
-             int x2 = (x + s2).clamp(0, cropWidth - 1);
-             int y1 = (y - s2).clamp(0, cropHeight - 1);
-             int y2 = (y + s2).clamp(0, cropHeight - 1);
-
-             int count = (x2 - x1 + 1) * (y2 - y1 + 1);
-             
-             int sum = integral[y2 * cropWidth + x2];
-             if (x1 > 0 && y1 > 0) sum += integral[(y1 - 1) * cropWidth + (x1 - 1)];
-             if (y1 > 0) sum -= integral[(y1 - 1) * cropWidth + x2];
-             if (x1 > 0) sum -= integral[y2 * cropWidth + (x1 - 1)];
-
-             int mean = sum ~/ count;
-             int pixelValue = grayImage.getPixel(x, y).r.toInt();
-
-             if (pixelValue < (mean * (1.0 - t))) {
-               grayImage.setPixelRgba(x, y, 0, 0, 0, 255);
-             } else {
-               grayImage.setPixelRgba(x, y, 255, 255, 255, 255);
-             }
-           }
-         }
-         
-         // 步驟五：直接輸出高畫質二值化圖
-         chunks.add(base64Encode(img.encodeJpg(grayImage, quality: 90)));
-      }
-      return chunks;
-    });
+    final List<String> processedChunks = await Isolate.run(_createTask({
+      'imagePath': imagePath,
+      'modelTextBoxes': modelTextBoxes,
+      'rotOrigH': rotOrigH,
+      'rotOrigW': rotOrigW,
+      'rotation': rotation,
+    }, _isolatePhase25));
 
     onLog?.call('🚀 [Phase 3] 啟動異步 OCR 佇列，共 ${processedChunks.length} 塊');
     
