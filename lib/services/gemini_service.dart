@@ -202,30 +202,85 @@ class GeminiService {
 
     List<String> chunkBase64List = [];
     
+    // 2. 先旋轉整張原圖 (解決任意角度旋轉座標錯位問題)
+    img.Image rotatedImage = decodedImage;
+    double rad = rotation * math.pi / 180.0;
+    
+    int newW = origW;
+    int newH = origH;
+    
+    if (rotation != 0) {
+      rotatedImage = img.copyRotate(decodedImage, angle: rotation);
+      newW = (origW * math.cos(rad).abs() + origH * math.sin(rad).abs()).round();
+      newH = (origW * math.sin(rad).abs() + origH * math.cos(rad).abs()).round();
+    }
+    
+    double cx = origW / 2.0;
+    double cy = origH / 2.0;
+    double newCx = newW / 2.0;
+    double newCy = newH / 2.0;
+
     for (var box in boxes) {
-      // 2. 將模型回傳的未旋轉座標，映射回原始影像真實像素
-      int ymin = ((box[0] - modelMinY) * scaleY).toInt();
-      int xmin = ((box[1] - modelMinX) * scaleX).toInt();
-      int ymax = ((box[2] - modelMinY) * scaleY).toInt();
-      int xmax = ((box[3] - modelMinX) * scaleX).toInt();
+      // 3. 將未旋轉的 Gemini 座標映射到未旋轉的原始照片像素
+      int yminOrig = ((box[0] - modelMinY) * scaleY).toInt();
+      int xminOrig = ((box[1] - modelMinX) * scaleX).toInt();
+      int ymaxOrig = ((box[2] - modelMinY) * scaleY).toInt();
+      int xmaxOrig = ((box[3] - modelMinX) * scaleX).toInt();
       
       int padding = 25;
-      ymin = (ymin - padding).clamp(0, decodedImage.height);
-      xmin = (xmin - padding).clamp(0, decodedImage.width);
-      ymax = (ymax + padding).clamp(0, decodedImage.height);
-      xmax = (xmax + padding).clamp(0, decodedImage.width);
+      yminOrig = (yminOrig - padding).clamp(0, origH);
+      xminOrig = (xminOrig - padding).clamp(0, origW);
+      ymaxOrig = (ymaxOrig + padding).clamp(0, origH);
+      xmaxOrig = (xmaxOrig + padding).clamp(0, origW);
 
-      int w = xmax - xmin;
-      int h = ymax - ymin;
+      int finalXmin = xminOrig;
+      int finalYmin = yminOrig;
+      int finalXmax = xmaxOrig;
+      int finalYmax = ymaxOrig;
+
+      if (rotation != 0) {
+        // 4. 矩陣映射：將 4 個頂點透過旋轉矩陣轉換至「旋轉後的新畫布」
+        List<List<int>> vertices = [
+          [xminOrig, yminOrig],
+          [xmaxOrig, yminOrig],
+          [xmaxOrig, ymaxOrig],
+          [xminOrig, ymaxOrig]
+        ];
+        
+        double mappedMinX = double.infinity;
+        double mappedMinY = double.infinity;
+        double mappedMaxX = double.negativeInfinity;
+        double mappedMaxY = double.negativeInfinity;
+
+        for (var v in vertices) {
+          double tx = v[0] - cx;
+          double ty = v[1] - cy;
+          
+          // Clockwise rotation matrix for screen coordinates (Y goes down)
+          double rx = tx * math.cos(rad) - ty * math.sin(rad);
+          double ry = tx * math.sin(rad) + ty * math.cos(rad);
+          
+          double newX = rx + newCx;
+          double newY = ry + newCy;
+          
+          if (newX < mappedMinX) mappedMinX = newX;
+          if (newY < mappedMinY) mappedMinY = newY;
+          if (newX > mappedMaxX) mappedMaxX = newX;
+          if (newY > mappedMaxY) mappedMaxY = newY;
+        }
+        
+        finalXmin = mappedMinX.floor().clamp(0, newW);
+        finalYmin = mappedMinY.floor().clamp(0, newH);
+        finalXmax = mappedMaxX.ceil().clamp(0, newW);
+        finalYmax = mappedMaxY.ceil().clamp(0, newH);
+      }
+      
+      int w = finalXmax - finalXmin;
+      int h = finalYmax - finalYmin;
       if (w <= 0 || h <= 0) continue;
 
-      // 3. 先裁切！(直接從 12MP 或 50MP 的未旋轉原圖中，裁切出這小塊文字區域)
-      img.Image cropped = img.copyCrop(decodedImage, x: xmin, y: ymin, width: w, height: h);
-
-      // 4. 後旋轉！只針對裁切出來的小圖 (< 1MB) 進行轉正，徹底解決 OOM
-      if (rotation != 0) {
-        cropped = img.copyRotate(cropped, angle: rotation);
-      }
+      // 5. 從已轉正的全圖中裁切出最完美的方形
+      img.Image cropped = img.copyCrop(rotatedImage, x: finalXmin, y: finalYmin, width: w, height: h);
 
       // 5. 限制最大邊長 1920 (保留高畫質以利精準 OCR)
       const int maxDimension = 1920;
@@ -324,23 +379,17 @@ class GeminiService {
     final phase1Instruction = 
       'You are an expert OCR and document layout parser. Analyze this raw camera photo of a book spread.\n'
       'BEFORE extracting coordinates, you must analyze the layout, language, and binding direction.\n'
-      'For English, Horizontal Chinese: Read Left-to-Right (Binding: Left-to-Right). First page is Left.\n'
-      'For Vertical Chinese, Japanese: Read Top-to-Bottom, Right-to-Left (Binding: Right-to-Left). First page is Right.\n'
-      'For Arabic, Hebrew: Read Right-to-Left (Binding: Right-to-Left). First page is Right.\n'
-      'You MUST return the pages array STRICTLY ordered by the human reading sequence (Page 1 first, Page 2 second). Within each page, text_blocks MUST be ordered in the exact sequence a human would read them.\n'
       'Return EXACTLY this JSON structure:\n'
       '{\n'
       '  "model_max_x": 1000, "model_max_y": 1000, "model_min_x": 0, "model_min_y": 0, // MUST return the absolute min/max coordinate values your model uses for bounding boxes\n'
       '  "layout_analysis": {\n'
       '    "dominant_language": "string",\n'
-      '    "text_direction": "horizontal-ltr | horizontal-rtl | vertical-rtl",\n'
-      '    "book_binding_direction": "left-to-right | right-to-left",\n'
-      '    "first_page_position_in_image": "left_side | right_side"\n'
+      '    "orientation_analysis": "string (e.g., \'The text is upside down and tilted. The top of characters points towards bottom-right.\')",\n'
+      '    "required_clockwise_rotation_degrees": "integer (0 to 359). CRITICAL: The exact clockwise angle required to make the text perfectly upright and readable.",\n'
+      '    "binding_direction": "ltr | rtl" // CRITICAL: Return "rtl" for vertical Chinese/Japanese, "ltr" for English/horizontal\n'
       '  },\n'
-      '  "text_upward_edge": "top | bottom | left | right", // CRITICAL: Look at the text in the image. Which edge of the original image does the TOP of the text point towards?\n'
       '  "pages": [\n'
       '    {\n'
-      '      "reading_order": 1,\n'
       '      "position_in_image": "left_side | right_side",\n'
       '      "box": [ymin, xmin, ymax, xmax],\n'
       '      "text_blocks": [\n'
@@ -383,11 +432,8 @@ class GeminiService {
       return;
     }
 
-    String textUpwardEdge = layoutJson['text_upward_edge']?.toString().toLowerCase() ?? 'top';
-    int rotation = 0;
-    if (textUpwardEdge == 'bottom') rotation = 180;
-    else if (textUpwardEdge == 'right') rotation = 270;
-    else if (textUpwardEdge == 'left') rotation = 90;
+    int rotation = layoutJson['layout_analysis']?['required_clockwise_rotation_degrees'] ?? 0;
+    String bindingDirection = layoutJson['layout_analysis']?['binding_direction']?.toString().toLowerCase() ?? 'ltr';
 
     int modelMaxX = layoutJson['model_max_x'] ?? 1000;
     int modelMaxY = layoutJson['model_max_y'] ?? 1000;
@@ -406,11 +452,22 @@ class GeminiService {
       }
     }
     
-    // 依據 reading_order 排序頁面
+    // 依據 binding_direction 強制物理排序 (Deterministic Sorting)
     pages.sort((a, b) {
-      int orderA = a['reading_order'] ?? 0;
-      int orderB = b['reading_order'] ?? 0;
-      return orderA.compareTo(orderB);
+      double getCenterX(dynamic page) {
+        if (page['box'] != null && page['box'].length == 4) {
+          return (page['box'][1] + page['box'][3]) / 2.0;
+        }
+        return 0;
+      }
+      double centerA = getCenterX(a);
+      double centerB = getCenterX(b);
+      
+      if (bindingDirection == 'rtl') {
+        return centerB.compareTo(centerA); // Descending (Right-to-Left)
+      } else {
+        return centerA.compareTo(centerB); // Ascending (Left-to-Right)
+      }
     });
 
     List<List<int>> modelTextBoxes = [];
