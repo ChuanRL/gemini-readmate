@@ -601,14 +601,15 @@ class GeminiService {
     onLog?.call('🚀 [Phase 3] 啟動異步 OCR 佇列，共 ${processedChunks.length} 塊');
     
     final String systemInstruction = 
-      '你是一個精準的文字轉錄 OCR 引擎。\\n\\n'
-      '【執行規則】\\n'
-      '1. 【只】辨識主要正文與標點符號。\\n'
-      '2. 【只】對標題加上標籤：{title}標題內容{title}。\\n'
-      '3. 【只】輸出肉眼可見的字符，嚴禁腦補、修復、翻譯或總結。\\n\\n'
-      '【強制忽略（直接視為空白）】\\n'
-      '* 所有發音輔助標記（如中文注音/拼音、英文音標/上標、阿拉伯文 Harakat/動符/變音符號）。\\n'
-      '* 所有非文字元素（插圖、花紋、頁碼、框線）。';
+      '你是一個精準的文字轉錄 OCR 引擎。\n\n'
+      '【執行規則】\n'
+      '1. 【只】辨識主要正文與標點符號。\n'
+      '2. 【只】對標題加上標籤：{title}標題內容{title}。\n'
+      '3. 【只】輸出肉眼可見的字符，嚴禁腦補、修復、翻譯或總結。\n\n'
+      '【強制忽略（直接視為空白）】\n'
+      '* 所有發音輔助標記（如中文注音/拼音、英文音標/上標、阿拉伯文 Harakat/動符/變音符號）。\n'
+      '* 所有非文字元素（插圖、花紋、頁碼、框線）。\n'
+      '若畫面中沒有任何有效文字（例如純插圖、純草地），請直接輸出 [NO_TEXT]';
 
     for (int i = 0; i < processedChunks.length; i++) {
       if (i > 0) {
@@ -681,8 +682,9 @@ class GeminiService {
         }
         final String text = parts[0]['text']?.toString() ?? '';
         
-        if (text.trim().isEmpty) {
-          throw Exception('模型偷懶回傳空值');
+        if (text.trim() == '[NO_TEXT]' || text.trim().isEmpty) {
+          onLog?.call('✅ Chunk ${i + 1} 辨識為無文字區域，已跳過');
+          continue; // 直接跳過這塊，不加入任何 chunkBlocks
         }
 
         chunkBlocks.add({
@@ -693,13 +695,7 @@ class GeminiService {
         onLog?.call('✅ Chunk ${i + 1} 辨識成功');
       } catch (e) {
         onLog?.call('❌ Chunk ${i + 1} 辨識失敗 ($e)');
-      }
-
-      if (!success) {
-        chunkBlocks.add({
-          'block_type': 'STORY_TEXT',
-          'text': ' *(此段落讀取失敗)* '
-        });
+        // 不再塞入錯誤字眼，僅留在 Log 中除錯，保持文字陣列乾淨
       }
 
       if (chunkBlocks.isNotEmpty) {
@@ -757,21 +753,18 @@ class GeminiService {
     final dio = _createDio(onLog: onLog);
     final userCustomPrompt = StorageService.getPrompt().trim();
     
-    // 1. 組合這一個 Chunk 的文字
+    // 1. 直接讀取前端已經切好且加上停頓標記的句子
     List<String> sentences = [];
     for (int i = 0; i < blocks.length; i++) {
       final block = blocks[i];
       final text = block['text'] as String? ?? '';
-      if (text.isEmpty || text.contains('讀取失敗')) continue;
+      if (text.isEmpty) continue;
       sentences.add(text);
-      if (block['block_type'] == 'TITLE' || i < blocks.length - 1) {
-        sentences.add('...'); // 停頓標記
-      }
     }
 
     if (sentences.isEmpty) return;
     String chunkText = sentences.join(' ');
-    if (chunkText.trim().replaceAll('.', '').isEmpty) return;
+    if (chunkText.trim().replaceAll('.', '').replaceAll('。', '').isEmpty) return;
 
     final dynamicPrompt = "請遵守以下客製化要求：\n$userCustomPrompt\n\n要朗讀的文字如下（請直接以原文語言朗讀，遇到 ...... 請停頓）：\n$chunkText";
     final requestPayload = {

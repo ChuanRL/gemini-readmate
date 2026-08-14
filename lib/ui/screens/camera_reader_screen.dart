@@ -313,55 +313,71 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
   void _startPipelinedPlayback(String apiKey, List<Map<String, dynamic>> blocks) {
     _chunks.clear();
     List<int> chunkSizes = [2, 5, 12, 30, 70];
-    int sizeIdx = 0;
-
+    
+    // 1. 先將所有的區塊文字集結，並保留適當的停頓
+    List<String> allSentences = [];
+    
     for (int i = 0; i < blocks.length; i++) {
       var block = blocks[i];
-      final text = block['text'] as String;
+      String text = (block['text'] as String?)?.trim() ?? '';
+      if (text.isEmpty || text.contains('讀取失敗')) continue;
+
       final isTitle = block['isTitle'] as bool? ?? false;
+      final blockType = block['block_type'] as String? ?? 'STORY_TEXT';
+      bool isTitleBlock = isTitle || blockType == 'TITLE';
 
-      if (isTitle) {
-        // 如果是標題，強制獨立切成一塊
-        _chunks.add(_AudioChunk(text, isTitle: true, isEndOfBlock: true));
-      } else {
-        // 1. 嚴格切句：只在「。」或「.」後面切割，保留標點符號
-        final RegExp regex = RegExp(r'([^。.]+[。.]*)');
-        final matches = regex.allMatches(text);
-        
-        final List<String> allSentences = matches
-            .map((m) => m.group(0)?.trim() ?? '')
-            .where((s) => s.isNotEmpty)
-            .toList();
-
-        int currentSentenceIdx = 0;
-        // 2. 指數型切塊 (Exponential Chunking) 加上字數限制避免單一 Chunk 太長導致 Timeout
-        while (currentSentenceIdx < allSentences.length) {
-          int takeCount = sizeIdx < chunkSizes.length ? chunkSizes[sizeIdx] : chunkSizes.last;
-          
-          int endIdx = currentSentenceIdx;
-          int charCount = 0;
-          
-          while (endIdx < allSentences.length && (endIdx - currentSentenceIdx) < takeCount) {
-             // 限制每個 Chunk 最多約 350 字，以確保發送次數減半避開 429 RPM 限制
-             if (charCount + allSentences[endIdx].length > 350 && endIdx > currentSentenceIdx) {
-                break; 
-             }
-             charCount += allSentences[endIdx].length;
-             endIdx++;
-          }
-
-          final chunkSentences = allSentences.sublist(currentSentenceIdx, endIdx);
-          final combinedText = chunkSentences.join('');
-          
-          if (combinedText.trim().isNotEmpty) {
-            bool isLastChunkOfThisBlock = (endIdx == allSentences.length);
-            _chunks.add(_AudioChunk(combinedText, isEndOfBlock: isLastChunkOfThisBlock));
-          }
-          
-          currentSentenceIdx = endIdx;
-          sizeIdx++;
+      if (isTitleBlock) {
+         // 標題本身作為獨立的句子，加上停頓
+         allSentences.add(text + "......");
+         continue;
+      }
+      
+      // 針對一般正文切句：只在「。」或「.」後面切割，保留標點符號
+      final RegExp regex = RegExp(r'([^。.]+[。.]*)');
+      final matches = regex.allMatches(text);
+      for (var m in matches) {
+        String s = m.group(0)?.trim() ?? '';
+        if (s.isNotEmpty) {
+          allSentences.add(s);
         }
       }
+      
+      // 在跨區塊（或跨頁）的地方強制加上停頓
+      if (i < blocks.length - 1 && allSentences.isNotEmpty) {
+         // 直接將最後一句加上停頓標記
+         allSentences[allSentences.length - 1] += "......";
+      }
+    }
+
+    // 2. 指數型跨區塊切塊 (Exponential Chunking)
+    int currentSentenceIdx = 0;
+    int sizeIdx = 0;
+
+    while (currentSentenceIdx < allSentences.length) {
+      int takeCount = sizeIdx < chunkSizes.length ? chunkSizes[sizeIdx] : chunkSizes.last;
+      
+      int endIdx = currentSentenceIdx;
+      int charCount = 0;
+      
+      while (endIdx < allSentences.length && (endIdx - currentSentenceIdx) < takeCount) {
+         // 限制每個 Chunk 最多約 350 字，以確保發送次數減半避開 429 RPM 限制
+         if (charCount + allSentences[endIdx].length > 350 && endIdx > currentSentenceIdx) {
+            break; 
+         }
+         charCount += allSentences[endIdx].length;
+         endIdx++;
+      }
+
+      final chunkSentences = allSentences.sublist(currentSentenceIdx, endIdx);
+      final combinedText = chunkSentences.join(' ');
+      
+      if (combinedText.trim().isNotEmpty) {
+        bool isLastChunk = (endIdx == allSentences.length);
+        _chunks.add(_AudioChunk(combinedText, isEndOfBlock: isLastChunk));
+      }
+      
+      currentSentenceIdx = endIdx;
+      sizeIdx++;
     }
 
     if (_chunks.isEmpty) return;
