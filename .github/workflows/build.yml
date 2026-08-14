@@ -106,7 +106,7 @@ jobs:
         
       - name: Rename APK
         run: |
-          VERSION=$(grep '^version:' pubspec.yaml | awk '{print $2}' | sed 's/+/-/g')
+          VERSION=$(grep '^version:' pubspec.yaml | awk '{print $2}' | sed 's/+/\./g')
           APK_NAME="GeminiReadMate-v${VERSION}.apk"
           mv build/app/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/$APK_NAME
           echo "APK_NAME=$APK_NAME" >> $GITHUB_ENV
