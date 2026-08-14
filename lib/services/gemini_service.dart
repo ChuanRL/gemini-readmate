@@ -76,6 +76,11 @@ List<String> _isolatePhase25(Map<String, dynamic> args) {
      int padX = (boxWidth * 0.15).toInt();
      int padY = (boxHeight * 0.15).toInt();
      
+     // 確保 Padding 有絕對的最低安全值 (例如 4000 解析度下的 2% 為 80px)，避免切破字
+     int minPad = (math.max(rotOrigW, rotOrigH) * 0.02).toInt();
+     padX = math.max(padX, minPad);
+     padY = math.max(padY, minPad);
+     
      ymin = (ymin - padY).clamp(0, rotOrigH - 1);
      xmin = (xmin - padX).clamp(0, rotOrigW - 1);
      ymax = (ymax + padY).clamp(0, rotOrigH - 1);
@@ -599,6 +604,45 @@ class GeminiService {
     if (modelTextBoxes.isEmpty) {
         onLog?.call('⚠️ 尋標完全失敗，保留全圖');
         modelTextBoxes.add([0, 0, 1000, 1000]);
+    } else {
+        // --- Bounding Box 聚合 (Merging) ---
+        // 解決模型依然可能發生的「過度分割」問題。如果兩個框距離極近或重疊，強制合併為一個大段落。
+        bool mergedSomething = true;
+        while(mergedSomething && modelTextBoxes.length > 1) {
+          mergedSomething = false;
+          for (int i = 0; i < modelTextBoxes.length; i++) {
+            for (int j = i + 1; j < modelTextBoxes.length; j++) {
+               var b1 = modelTextBoxes[i];
+               var b2 = modelTextBoxes[j];
+               
+               // 座標容錯距離 (Threshold, 基於 0~1000)
+               // 垂直與水平各容忍 80 units (~8% 畫面距離)，足以將鄰近行與被切斷的半截行縫合
+               int threshold = 80; 
+               
+               bool overlapY = !(b1[2] < b2[0] - threshold || b1[0] > b2[2] + threshold);
+               bool overlapX = !(b1[3] < b2[1] - threshold || b1[1] > b2[3] + threshold);
+               
+               if (overlapX && overlapY) {
+                   b1[0] = math.min(b1[0], b2[0]);
+                   b1[1] = math.min(b1[1], b2[1]);
+                   b1[2] = math.max(b1[2], b2[2]);
+                   b1[3] = math.max(b1[3], b2[3]);
+                   modelTextBoxes.removeAt(j);
+                   mergedSomething = true;
+                   break;
+               }
+            }
+            if (mergedSomething) break;
+          }
+        }
+        
+        // 合併後，重新依照排版方向進行「最終排序」，確保朗讀順序正確
+        if (bindingDirection == 'rtl') {
+          modelTextBoxes.sort((a, b) => b[3].compareTo(a[3]));
+        } else {
+          modelTextBoxes.sort((a, b) => a[0].compareTo(b[0]));
+        }
+        onLog?.call('🔄 框聚合完成，最終段落數: ${modelTextBoxes.length}');
     }
 
     onLog?.call('🔄 [Phase 2.5] 擁抱現實：Isolate 直接裁切高解析大圖...');
