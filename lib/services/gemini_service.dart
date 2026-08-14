@@ -502,14 +502,14 @@ class GeminiService {
   },
   "right_page": [
     {
-      "content_type": "text", // 只能是 text
+      "type": "paragraph", // 請尋找「完整的段落」，而不是單獨的文字行或單獨的文字框
       "preview_text": "小明", // 摘錄前兩個字以證明是文字
-      "box": [ymin, xmin, ymax, xmax] // ⚠️ CRITICAL: 請將屬於同一段落的所有相鄰文字行「合併 (Group)」為一個大的 Bounding Box，絕對不要將每一行拆成獨立的框！
+      "box": [ymin, xmin, ymax, xmax] // 整個段落的完整 Bounding Box (0-1000)
     }
   ],
   "left_page": [
     {
-      "content_type": "text",
+      "type": "paragraph",
       "preview_text": "走著",
       "box": [ymin, xmin, ymax, xmax]
     }
@@ -518,6 +518,9 @@ class GeminiService {
 
 【物理書脊錨點 (Spine Anchor)】
 這是一張跨頁圖片，中間有一條垂直的書脊（Spine）。請在視覺上切分畫面，將書脊右邊的段落放入 `right_page`，左邊放入 `left_page`。
+
+【強制排版規則 - CRITICAL】
+我們不要破碎的文字行！請以「完整的段落」為單位進行框選。一個段落通常包含多行相鄰的文字。請直接回傳覆蓋整個段落的大 Bounding Box。
 
 【強制排除規則 - CRITICAL】
 [IGNORE ALL illustrations, drawings, and non-text graphical elements. ONLY extract text blocks.]
@@ -561,7 +564,7 @@ class GeminiService {
     // 過濾掉非文字或沒有 box 的區塊
     bool isValidBlock(dynamic b) {
       if (b['box'] == null || b['box'].length != 4) return false;
-      if (b['content_type'] != null && b['content_type'] != 'text') return false;
+      if (b['type'] != null && b['type'] != 'paragraph') return false;
       String preview = b['preview_text']?.toString() ?? '';
       if (preview.trim().isEmpty) return false;
       return true;
@@ -605,44 +608,13 @@ class GeminiService {
         onLog?.call('⚠️ 尋標完全失敗，保留全圖');
         modelTextBoxes.add([0, 0, 1000, 1000]);
     } else {
-        // --- Bounding Box 聚合 (Merging) ---
-        // 解決模型依然可能發生的「過度分割」問題。如果兩個框距離極近或重疊，強制合併為一個大段落。
-        bool mergedSomething = true;
-        while(mergedSomething && modelTextBoxes.length > 1) {
-          mergedSomething = false;
-          for (int i = 0; i < modelTextBoxes.length; i++) {
-            for (int j = i + 1; j < modelTextBoxes.length; j++) {
-               var b1 = modelTextBoxes[i];
-               var b2 = modelTextBoxes[j];
-               
-               // 座標容錯距離 (Threshold, 基於 0~1000)
-               // 垂直與水平各容忍 80 units (~8% 畫面距離)，足以將鄰近行與被切斷的半截行縫合
-               int threshold = 80; 
-               
-               bool overlapY = !(b1[2] < b2[0] - threshold || b1[0] > b2[2] + threshold);
-               bool overlapX = !(b1[3] < b2[1] - threshold || b1[1] > b2[3] + threshold);
-               
-               if (overlapX && overlapY) {
-                   b1[0] = math.min(b1[0], b2[0]);
-                   b1[1] = math.min(b1[1], b2[1]);
-                   b1[2] = math.max(b1[2], b2[2]);
-                   b1[3] = math.max(b1[3], b2[3]);
-                   modelTextBoxes.removeAt(j);
-                   mergedSomething = true;
-                   break;
-               }
-            }
-            if (mergedSomething) break;
-          }
-        }
-        
-        // 合併後，重新依照排版方向進行「最終排序」，確保朗讀順序正確
+        // 依照排版方向進行「最終排序」，確保朗讀順序正確
         if (bindingDirection == 'rtl') {
           modelTextBoxes.sort((a, b) => b[3].compareTo(a[3]));
         } else {
           modelTextBoxes.sort((a, b) => a[0].compareTo(b[0]));
         }
-        onLog?.call('🔄 框聚合完成，最終段落數: ${modelTextBoxes.length}');
+        onLog?.call('🔄 最終段落數: ${modelTextBoxes.length}');
     }
 
     onLog?.call('🔄 [Phase 2.5] 擁抱現實：Isolate 直接裁切高解析大圖...');
