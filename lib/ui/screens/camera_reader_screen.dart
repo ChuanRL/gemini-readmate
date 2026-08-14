@@ -249,7 +249,7 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
       bool isBook = true;
       List<Map<String, dynamic>> blocks = [];
       
-      await for (final data in GeminiService.extractTextFromImageStream(
+      await for (final data in GeminiService.extractTextFromImageStream(imagePath: imagePath, 
         apiKey: apiKey,
         onLog: (msg) {
           if (mounted) {

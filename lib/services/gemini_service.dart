@@ -289,9 +289,10 @@ class GeminiService {
   static Stream<Map<String, dynamic>> extractTextFromImageStream({
     required String apiKey,
     required String imagePath,
-    bool isFullPage = true,
     void Function(String)? onLog,
+    int rotation = 0,
   }) async* {
+    final base64Jpeg = base64Encode(File(imagePath).readAsBytesSync());
     final topModels = await _discoverFlashModel(apiKey, onLog: onLog);
     _cancelToken = CancelToken();
     final dio = _createDio(onLog: onLog);
