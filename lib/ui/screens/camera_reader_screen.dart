@@ -251,7 +251,6 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
       
       await for (final data in GeminiService.extractTextFromImageStream(
         apiKey: apiKey,
-        base64Jpeg: base64Jpeg,
         onLog: (msg) {
           if (mounted) {
             _addDebugLog(msg);
