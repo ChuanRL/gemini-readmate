@@ -167,6 +167,37 @@ class GeminiService {
     throw Exception('無法與模型溝通，請檢查 API Key 是否正確且具有權限。');
   }
 
+  
+  static Map<String, dynamic> _preRotateImageInIsolate(Map<String, dynamic> args) {
+    final Uint8List imageBytes = args['imageBytes'];
+    final int rotation = args['rotation'];
+    
+    img.Image? decoded = img.decodeImage(imageBytes);
+    if (decoded == null) return {};
+    
+    // 如果圖片過大，可以在這裡先做一次輕度壓縮以節省 Pass 2 傳輸
+    const int maxDim = 1920;
+    if (decoded.width > maxDim || decoded.height > maxDim) {
+      if (decoded.width > decoded.height) {
+        decoded = img.copyResize(decoded, width: maxDim);
+      } else {
+        decoded = img.copyResize(decoded, height: maxDim);
+      }
+    }
+    
+    if (rotation != 0) {
+      decoded = img.copyRotate(decoded, angle: rotation);
+    }
+    
+    final bytes = img.encodeJpg(decoded, quality: 90);
+    return {
+      'width': decoded.width,
+      'height': decoded.height,
+      'base64': base64Encode(bytes),
+      'imageBytes': bytes,
+    };
+  }
+
   static List<List<int>> _splitTextBox(List<int> box, int splits) {
     if (splits <= 1) return [box];
     final ymin = box[0], xmin = box[1], ymax = box[2], xmax = box[3];
@@ -182,15 +213,13 @@ class GeminiService {
   }
 
   static List<String> _processAllChunksInIsolate(Map<String, dynamic> args) {
-    final Uint8List imageBytes = args['imageBytes'];
+    final Uint8List imageBytes = args['imageBytes']; // This is already the rotated high-res image
     final List<List<int>> boxes = args['boxes'];
-    final int rotation = args['rotation'];
     final int modelMinY = args['modelMinY'];
     final int modelMinX = args['modelMinX'];
     final int modelMaxY = args['modelMaxY'];
     final int modelMaxX = args['modelMaxX'];
 
-    // 1. 在背景 Isolate 解碼原圖 (避免卡死 Main Thread)
     img.Image? decodedImage = img.decodeImage(imageBytes);
     if (decodedImage == null) return [];
 
@@ -201,27 +230,9 @@ class GeminiService {
     double scaleY = origH / (modelMaxY - modelMinY > 0 ? modelMaxY - modelMinY : 1000);
 
     List<String> chunkBase64List = [];
-    
-    // 2. 先旋轉整張原圖 (解決任意角度旋轉座標錯位問題)
-    img.Image rotatedImage = decodedImage;
-    double rad = rotation * math.pi / 180.0;
-    
-    int newW = origW;
-    int newH = origH;
-    
-    if (rotation != 0) {
-      rotatedImage = img.copyRotate(decodedImage, angle: rotation);
-      newW = (origW * math.cos(rad).abs() + origH * math.sin(rad).abs()).round();
-      newH = (origW * math.sin(rad).abs() + origH * math.cos(rad).abs()).round();
-    }
-    
-    double cx = origW / 2.0;
-    double cy = origH / 2.0;
-    double newCx = newW / 2.0;
-    double newCy = newH / 2.0;
 
     for (var box in boxes) {
-      // 3. 將未旋轉的 Gemini 座標映射到未旋轉的原始照片像素
+      // 因為圖片已經轉正，Gemini 給的座標就是基於轉正後的圖片，直接依比例映射即可
       int yminOrig = ((box[0] - modelMinY) * scaleY).toInt();
       int xminOrig = ((box[1] - modelMinX) * scaleX).toInt();
       int ymaxOrig = ((box[2] - modelMinY) * scaleY).toInt();
@@ -233,64 +244,11 @@ class GeminiService {
       ymaxOrig = (ymaxOrig + padding).clamp(0, origH);
       xmaxOrig = (xmaxOrig + padding).clamp(0, origW);
 
-      int finalXmin = xminOrig;
-      int finalYmin = yminOrig;
-      int finalXmax = xmaxOrig;
-      int finalYmax = ymaxOrig;
-
-      if (rotation != 0) {
-        // 4. 矩陣映射：將 4 個頂點透過旋轉矩陣轉換至「旋轉後的新畫布」
-        List<List<int>> vertices = [
-          [xminOrig, yminOrig],
-          [xmaxOrig, yminOrig],
-          [xmaxOrig, ymaxOrig],
-          [xminOrig, ymaxOrig]
-        ];
-        
-        double mappedMinX = double.infinity;
-        double mappedMinY = double.infinity;
-        double mappedMaxX = double.negativeInfinity;
-        double mappedMaxY = double.negativeInfinity;
-
-        for (var v in vertices) {
-          double tx = v[0] - cx;
-          double ty = v[1] - cy;
-          
-          // Clockwise rotation matrix for screen coordinates (Y goes down)
-          double rx = tx * math.cos(rad) - ty * math.sin(rad);
-          double ry = tx * math.sin(rad) + ty * math.cos(rad);
-          
-          double newX = rx + newCx;
-          double newY = ry + newCy;
-          
-          if (newX < mappedMinX) mappedMinX = newX;
-          if (newY < mappedMinY) mappedMinY = newY;
-          if (newX > mappedMaxX) mappedMaxX = newX;
-          if (newY > mappedMaxY) mappedMaxY = newY;
-        }
-        
-        finalXmin = mappedMinX.floor().clamp(0, newW);
-        finalYmin = mappedMinY.floor().clamp(0, newH);
-        finalXmax = mappedMaxX.ceil().clamp(0, newW);
-        finalYmax = mappedMaxY.ceil().clamp(0, newH);
-      }
-      
-      int w = finalXmax - finalXmin;
-      int h = finalYmax - finalYmin;
+      int w = xmaxOrig - xminOrig;
+      int h = ymaxOrig - yminOrig;
       if (w <= 0 || h <= 0) continue;
 
-      // 5. 從已轉正的全圖中裁切出最完美的方形
-      img.Image cropped = img.copyCrop(rotatedImage, x: finalXmin, y: finalYmin, width: w, height: h);
-
-      // 5. 限制最大邊長 1920 (保留高畫質以利精準 OCR)
-      const int maxDimension = 1920;
-      if (cropped.width > maxDimension || cropped.height > maxDimension) {
-        if (cropped.width > cropped.height) {
-          cropped = img.copyResize(cropped, width: maxDimension);
-        } else {
-          cropped = img.copyResize(cropped, height: maxDimension);
-        }
-      }
+      img.Image cropped = img.copyCrop(decodedImage, x: xminOrig, y: yminOrig, width: w, height: h);
 
       // 6. Bradley-Roth 局部自適應二值化 (解決反光與保留注音)
       
@@ -363,18 +321,60 @@ class GeminiService {
     _cancelToken = CancelToken();
     final dio = _createDio(onLog: onLog);
 
-    onLog?.call('🔄 [Phase 1] 巨觀尋標與密度鑑定...');
+    onLog?.call('🔄 [Phase 1] Pre-Rotation: 偵測圖片旋轉角度...');
     
     final phase1Instruction = 
-      'You are an expert OCR and document layout parser. Analyze this raw camera photo of a book spread.\n'
+      'Analyze this image of a book page. Determine the exact clockwise rotation needed to make the text perfectly upright and readable. Output a JSON with a single key `rotation_degrees` (integer 0-359).';
+
+    int rotation = 0;
+    try {
+      final p1Response = await _executeWithFallback(
+        dio: dio,
+        topModels: ['models/gemini-3.5-flash-lite', ...topModels],
+        apiKey: apiKey,
+        data: {
+          "contents": [
+            {
+              "role": "user",
+              "parts": [
+                {"text": phase1Instruction},
+                {"inlineData": {"mimeType": "image/jpeg", "data": base64Jpeg}}
+              ]
+            }
+          ],
+          "generationConfig": {"temperature": 0.0, "responseMimeType": "application/json"}
+        },
+        onLog: onLog,
+      );
+      final text = p1Response.data['candidates'][0]['content']['parts'][0]['text'] as String;
+      final layoutJson = jsonDecode(text);
+      rotation = layoutJson['rotation_degrees'] ?? 0;
+    } catch (e) {
+      onLog?.call('⚠️ [Phase 1] 測量角度失敗，預設不旋轉: $e');
+    }
+
+    onLog?.call('🔄 [Phase 1.5] 本機背景執行緒高解析度轉正中... (旋轉 $rotation 度)');
+    final rotatedData = await Isolate.run(() => _preRotateImageInIsolate({
+      'imageBytes': base64Decode(base64Jpeg),
+      'rotation': rotation,
+    }));
+    
+    if (rotatedData.isEmpty) {
+       yield {'isBook': false, 'text': ''};
+       return;
+    }
+    String rotatedBase64 = rotatedData['base64'];
+    Uint8List rotatedBytes = rotatedData['imageBytes'];
+
+    onLog?.call('🔄 [Phase 2] OCR Layout: 精準分析排版與框選...');
+    final phase2Instruction = 
+      'You are an expert OCR and document layout parser. Analyze this upright camera photo of a book spread.\n'
       'BEFORE extracting coordinates, you must analyze the layout, language, and binding direction.\n'
       'Return EXACTLY this JSON structure:\n'
       '{\n'
       '  "model_max_x": 1000, "model_max_y": 1000, "model_min_x": 0, "model_min_y": 0, // MUST return the absolute min/max coordinate values your model uses for bounding boxes\n'
       '  "layout_analysis": {\n'
       '    "dominant_language": "string",\n'
-      '    "orientation_analysis": "string (e.g., \'The text is upside down and tilted. The top of characters points towards bottom-right.\')",\n'
-      '    "required_clockwise_rotation_degrees": "integer (0 to 359). CRITICAL: The exact clockwise angle required to make the text perfectly upright and readable.",\n'
       '    "binding_direction": "ltr | rtl" // CRITICAL: Return "rtl" for vertical Chinese/Japanese, "ltr" for English/horizontal\n'
       '  },\n'
       '  "pages": [\n'
@@ -395,7 +395,7 @@ class GeminiService {
 
     Map<String, dynamic> layoutJson = {};
     try {
-      final p1Response = await _executeWithFallback(
+      final p2Response = await _executeWithFallback(
         dio: dio,
         topModels: topModels,
         apiKey: apiKey,
@@ -404,8 +404,8 @@ class GeminiService {
             {
               "role": "user",
               "parts": [
-                {"text": phase1Instruction},
-                {"inlineData": {"mimeType": "image/jpeg", "data": base64Jpeg}}
+                {"text": phase2Instruction},
+                {"inlineData": {"mimeType": "image/jpeg", "data": rotatedBase64}}
               ]
             }
           ],
@@ -413,15 +413,14 @@ class GeminiService {
         },
         onLog: onLog,
       );
-      final text = p1Response.data['candidates'][0]['content']['parts'][0]['text'] as String;
+      final text = p2Response.data['candidates'][0]['content']['parts'][0]['text'] as String;
       layoutJson = jsonDecode(text);
     } catch (e) {
-      onLog?.call('⚠️ [Phase 1] 尋標失敗: $e');
+      onLog?.call('⚠️ [Phase 2] Layout 失敗: $e');
       yield {'isBook': false, 'text': ''};
       return;
     }
 
-    int rotation = layoutJson['layout_analysis']?['required_clockwise_rotation_degrees'] ?? 0;
     String bindingDirection = layoutJson['layout_analysis']?['binding_direction']?.toString().toLowerCase() ?? 'ltr';
 
     int modelMaxX = layoutJson['model_max_x'] ?? 1000;
@@ -431,7 +430,6 @@ class GeminiService {
     
     List<dynamic> pages = layoutJson['pages'] ?? [];
 
-    // 解析頁面並找出最大面積
     double maxPageArea = 0;
     for (var p in pages) {
       if (p['box'] != null && p['box'].length == 4) {
@@ -441,7 +439,6 @@ class GeminiService {
       }
     }
     
-    // 依據 binding_direction 強制物理排序 (Deterministic Sorting)
     pages.sort((a, b) {
       double getCenterX(dynamic page) {
         if (page['box'] != null && page['box'].length == 4) {
@@ -449,13 +446,13 @@ class GeminiService {
         }
         return 0;
       }
-      double centerA = getCenterX(a);
-      double centerB = getCenterX(b);
+      double cxA = getCenterX(a);
+      double cxB = getCenterX(b);
       
       if (bindingDirection == 'rtl') {
-        return centerB.compareTo(centerA); // Descending (Right-to-Left)
+        return cxB.compareTo(cxA); 
       } else {
-        return centerA.compareTo(centerB); // Ascending (Left-to-Right)
+        return cxA.compareTo(cxB);
       }
     });
 
@@ -466,9 +463,7 @@ class GeminiService {
         var b = p['box'];
         double area = ((b[2] - b[0]) * (b[3] - b[1])).toDouble();
         if (area >= maxPageArea * 0.7) {
-          // 這是有效頁面，提取 text_blocks
           List<dynamic> blocks = p['text_blocks'] ?? [];
-          // 依據 block_sequence 排序文字區塊
           blocks.sort((a, b) {
             int seqA = a['block_sequence'] ?? 0;
             int seqB = b['block_sequence'] ?? 0;
@@ -489,15 +484,11 @@ class GeminiService {
         modelTextBoxes.add([modelMinY, modelMinX, modelMaxY, modelMaxX]);
     }
 
-    onLog?.call('🔄 [Phase 2] 本機準備裁切... (將旋轉 $rotation 度)');
+    onLog?.call('🔄 [Phase 2.5] 背景執行緒裁切與二值化處理中...');
 
-    onLog?.call('🔄 [Phase 2] 背景執行緒裁切與影像處理中... (防卡頓，將旋轉 $rotation 度)');
-
-    // 將所有繁重的影像處理丟給背景 Isolate，確保主執行緒 UI 絲滑順暢
     List<String> processedChunks = await Isolate.run(() => _processAllChunksInIsolate({
-      'imageBytes': base64Decode(base64Jpeg),
+      'imageBytes': rotatedBytes,
       'boxes': modelTextBoxes,
-      'rotation': rotation,
       'modelMinY': modelMinY,
       'modelMinX': modelMinX,
       'modelMaxY': modelMaxY,
@@ -671,48 +662,64 @@ class GeminiService {
     
     for (int m = 0; m < topModels.length; m++) {
       final modelName = topModels[m];
-      try {
-        final url = Uri.parse('$baseUrl/models/$modelName:generateContent?key=$apiKey');
-        final response = await dio.post(url.toString(), cancelToken: _cancelToken, data: requestPayload);
-        
-        final data = response.data as Map<String, dynamic>;
-        final candidates = data['candidates'] as List<dynamic>?;
-        if (candidates == null || candidates.isEmpty) throw Exception('API 回傳格式錯誤 (candidates 為空)');
-        
-        final content = candidates[0]['content'];
-        if (content == null) {
-          final finishReason = candidates[0]['finishReason'];
-          throw Exception('被 API 拒絕生成 (FinishReason: $finishReason)');
-        }
-        
-        final parts = content['parts'] as List<dynamic>?;
-        if (parts == null || parts.isEmpty) throw Exception('API 回傳格式錯誤 (parts 為空)');
-
-        bool audioFound = false;
-        for (var part in parts) {
-          if (part['inlineData'] != null && part['inlineData']['data'] != null) {
-            final base64Data = part['inlineData']['data'] as String;
-            final audioBytes = base64Decode(base64Data);
-            
-            // 轉換 RAW PCM 為 WAV
-            final wavBytes = _addWavHeader(audioBytes, 24000, 1, 16);
-            onAudioReceived(wavBytes, 'audio/wav');
-            audioFound = true;
-            break;
+      int retries = 0;
+      bool modelSuccess = false;
+      
+      while (retries < 2 && !modelSuccess) {
+        try {
+          final url = Uri.parse('$baseUrl/models/$modelName:generateContent?key=$apiKey');
+          final response = await dio.post(url.toString(), cancelToken: _cancelToken, data: requestPayload);
+          
+          final data = response.data as Map<String, dynamic>;
+          final candidates = data['candidates'] as List<dynamic>?;
+          if (candidates == null || candidates.isEmpty) throw Exception('API 回傳格式錯誤 (candidates 為空)');
+          
+          final content = candidates[0]['content'];
+          if (content == null) {
+            final finishReason = candidates[0]['finishReason'];
+            throw Exception('被 API 拒絕生成 (FinishReason: $finishReason)');
           }
+          
+          final parts = content['parts'] as List<dynamic>?;
+          if (parts == null || parts.isEmpty) throw Exception('API 回傳格式錯誤 (parts 為空)');
+  
+          bool audioFound = false;
+          for (var part in parts) {
+            if (part['inlineData'] != null && part['inlineData']['data'] != null) {
+              final base64Data = part['inlineData']['data'] as String;
+              final audioBytes = base64Decode(base64Data);
+              
+              // 轉換 RAW PCM 為 WAV
+              final wavBytes = _addWavHeader(audioBytes, 24000, 1, 16);
+              onAudioReceived(wavBytes, 'audio/wav');
+              audioFound = true;
+              break;
+            }
+          }
+          
+          if (!audioFound) {
+            throw Exception('API 沒有回傳音訊，可能是回傳了純文字。');
+          }
+          
+          chunkSuccess = true;
+          modelSuccess = true;
+          break; // 成功，跳出 retry 迴圈
+        } catch (e) {
+          if (e.toString().contains('429') && retries == 0) {
+            onLog?.call('⚠️ 模型 $modelName 遭遇 429 Rate Limit，等待 5 秒後重試...');
+            await Future.delayed(const Duration(seconds: 5));
+            retries++;
+            continue;
+          }
+          onLog?.call('⚠️ 模型 $modelName 語音生成失敗: $e');
+          break; // 失敗，跳出 retry 迴圈
         }
-        
-        if (!audioFound) {
-          throw Exception('API 沒有回傳音訊，可能是回傳了純文字。');
-        }
-        
-        chunkSuccess = true;
-        break; // 成功，跳出模型降級迴圈
-      } catch (e) {
-        onLog?.call('⚠️ 模型 $modelName 語音生成失敗: $e');
-        if (m < topModels.length - 1) {
-          onLog?.call('🔄 自動降級，切換至備援模型: ${topModels[m + 1]}');
-        }
+      }
+      
+      if (chunkSuccess) break; // 成功，跳出模型降級迴圈
+      
+      if (m < topModels.length - 1) {
+        onLog?.call('🔄 自動降級，切換至備援模型: ${topModels[m + 1]}');
       }
     }
     

@@ -344,8 +344,8 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
           int charCount = 0;
           
           while (endIdx < allSentences.length && (endIdx - currentSentenceIdx) < takeCount) {
-             // 限制每個 Chunk 最多約 150 字，以確保 TTS 能在 10 秒內極速回應，達到無縫接軌！
-             if (charCount + allSentences[endIdx].length > 150 && endIdx > currentSentenceIdx) {
+             // 限制每個 Chunk 最多約 350 字，以確保發送次數減半避開 429 RPM 限制
+             if (charCount + allSentences[endIdx].length > 350 && endIdx > currentSentenceIdx) {
                 break; 
              }
              charCount += allSentences[endIdx].length;
