@@ -70,8 +70,8 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
       if (_state == ReaderState.reading) {
         if (_currentPlayingIndex >= 0 && _currentPlayingIndex < _chunks.length) {
           final currentChunk = _chunks[_currentPlayingIndex];
-          if (currentChunk.isTitle || currentChunk.isEndOfBlock) {
-            _addDebugLog('💤 標題或跨頁/區塊播畢，暫停 0.8 秒換氣...');
+          if (currentChunk.isTitle) {
+            _addDebugLog('💤 標題播畢，暫停 0.8 秒換氣...');
             await Future.delayed(const Duration(milliseconds: 800));
           }
         }

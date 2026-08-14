@@ -6,7 +6,8 @@ import 'dart:isolate';
 import 'dart:math' as math;
 import 'package:dio/dio.dart';
 import 'package:image/image.dart' as img;
-import 'package:image_editor/image_editor.dart';
+import 'package:flutter_native_image/flutter_native_image.dart';
+import 'dart:io';
 import 'storage_service.dart';
 import 'model_selector_service.dart';
 
@@ -286,7 +287,7 @@ class GeminiService {
 
   static Stream<Map<String, dynamic>> extractTextFromImageStream({
     required String apiKey,
-    required String base64Jpeg,
+    required String imagePath,
     bool isFullPage = true,
     void Function(String)? onLog,
   }) async* {
@@ -328,27 +329,44 @@ class GeminiService {
 
     onLog?.call('🔄 [Phase 1.5] 原生 Proxy Image 降維轉正中... (旋轉 $rotation 度)');
     
-    // 透過原生的 ImageEditor 生成 Proxy，不載入 Dart RAM
-    final proxyOption = ImageEditorOption();
-    proxyOption.addOption(ScaleOption(1920, 1920));
-    if (rotation != 0) {
-      proxyOption.addOption(RotateOption(rotation));
+    // 透過原生的 FlutterNativeImage 生成 Proxy，不載入 Dart RAM
+    ImageProperties properties = await FlutterNativeImage.getImageProperties(imagePath);
+    int origW = properties.width ?? 1000;
+    int origH = properties.height ?? 1000;
+    
+    // 計算縮放以確保最大邊長不超過 1920
+    int targetW = origW;
+    int targetH = origH;
+    if (origW > 1920 || origH > 1920) {
+      if (origW > origH) {
+        targetW = 1920;
+        targetH = (origH * (1920 / origW)).toInt();
+      } else {
+        targetH = 1920;
+        targetW = (origW * (1920 / origH)).toInt();
+      }
     }
     
-    final Uint8List originalBytes = base64Decode(base64Jpeg);
-    final Uint8List? proxyBytes = await ImageEditor.editImage(
-      image: originalBytes, 
-      imageEditorOption: proxyOption
+    File proxyFile = await FlutterNativeImage.compressImage(
+      imagePath, 
+      quality: 85,
+      targetWidth: targetW,
+      targetHeight: targetH
     );
     
-    if (proxyBytes == null) {
-       yield {'isBook': false, 'text': ''};
-       return;
-    }
-    String rotatedBase64 = base64Encode(proxyBytes);
+    // 將 Proxy Image 轉正 (1920 尺寸在 Dart 中轉正大約只佔 14MB，安全不會 OOM)
+    final Uint8List proxyBytes = await proxyFile.readAsBytes();
+    final String rotatedBase64 = await Isolate.run(() {
+       img.Image? decoded = img.decodeImage(proxyBytes);
+       if (decoded == null) return base64Encode(proxyBytes);
+       if (rotation != 0) {
+         decoded = img.copyRotate(decoded, angle: rotation);
+       }
+       return base64Encode(img.encodeJpg(decoded, quality: 85));
+    });
 
     onLog?.call('🔄 [Phase 2] OCR Layout: 精準分析排版與框選...');
-    // --- 這裡會送出 phase2Instruction，已在上面被替換 --- 
+    // --- 這裡會送出 phase2Instruction --- 
     Map<String, dynamic> layoutJson = {};
     try {
       final p2Response = await _executeWithFallback(
@@ -440,16 +458,7 @@ class GeminiService {
         modelTextBoxes.add([modelMinY, modelMinX, modelMaxY, modelMaxX]);
     }
 
-    onLog?.call('🔄 [Phase 2.5] 座標反向映射與原生高解析裁切中...');
-    
-    // 獲取 4K 原圖解析度
-    final origInfo = await Isolate.run(() {
-       final decoder = img.JpegDecoder();
-       final info = decoder.decodeInfo(originalBytes);
-       return {'width': info?.width ?? 1000, 'height': info?.height ?? 1000};
-    });
-    int origW = origInfo['width'] ?? 1000;
-    int origH = origInfo['height'] ?? 1000;
+    onLog?.call('🔄 [Phase 2.5] 座標反向映射與原生高解析裁切中 (Zero-Copy 磁碟裁切)...');
     
     // 計算虛擬轉正後的 4K 解析度 (Rotated Orig)
     int rotOrigW = origW;
@@ -484,8 +493,6 @@ class GeminiService {
           xminOrig = xminRot; yminOrig = yminRot;
           xmaxOrig = xmaxRot; ymaxOrig = ymaxRot;
        } else if (rotation == 90) {
-          // 順時針轉 90 度：新 X = 原 Y，新 Y = 原 W - 原 X
-          // 反推：原 X = 新 Y，原 Y = 原 W - 新 X
           yminOrig = xminRot;
           ymaxOrig = xmaxRot;
           xminOrig = rotOrigH - ymaxRot;
@@ -496,8 +503,6 @@ class GeminiService {
           yminOrig = rotOrigH - ymaxRot;
           ymaxOrig = rotOrigH - yminRot;
        } else if (rotation == 270) {
-          // 順時針轉 270 度：新 X = 原 H - 原 Y，新 Y = 原 X
-          // 反推：原 X = 原 H - 新 Y，原 Y = 新 X
           xminOrig = yminRot;
           xmaxOrig = ymaxRot;
           yminOrig = rotOrigW - xmaxRot;
@@ -509,30 +514,39 @@ class GeminiService {
        int cropH = ymaxOrig - yminOrig;
        if (cropW <= 0 || cropH <= 0) continue;
        
-       final cropOption = ImageEditorOption();
-       cropOption.addOption(ClipOption(x: xminOrig, y: yminOrig, width: cropW, height: cropH));
-       // 不要由 Native 轉正，因為如果裁切後的圖很長，Native Rotate 在某些設備可能有 Bug，交給 Dart 處理小圖即可
-       
-       final Uint8List? croppedBytes = await ImageEditor.editImage(
-         image: originalBytes, 
-         imageEditorOption: cropOption
+       File croppedFile = await FlutterNativeImage.cropImage(
+         imagePath, 
+         xminOrig, yminOrig, cropW, cropH
        );
        
-       if (croppedBytes != null) {
-          // 4. 將小塊高解析圖傳入 Isolate 進行轉正、USM、Sauvola 與閉運算
-          final processedBase64 = await Isolate.run(() => _processSmallChunkInIsolate({
-             'imageBytes': croppedBytes,
-             'rotation': rotation
-          }));
-          if (processedBase64.isNotEmpty) {
-             processedChunks.add(processedBase64);
-          }
+       final Uint8List croppedBytes = await croppedFile.readAsBytes();
+       
+       // 4. 將小塊高解析圖傳入 Isolate 進行轉正、USM、Sauvola 與閉運算
+       final processedBase64 = await Isolate.run(() => _processSmallChunkInIsolate({
+          'imageBytes': croppedBytes,
+          'rotation': rotation
+       }));
+       if (processedBase64.isNotEmpty) {
+          processedChunks.add(processedBase64);
+       }
+       
+       // 刪除暫存裁切檔
+       if (await croppedFile.exists()) {
+           await croppedFile.delete();
        }
     }
 
-    onLog?.call('🚀 [Phase 3] 啟動異步 OCR 佇列 啟動異步 OCR 佇列，共 ${processedChunks.length} 塊');
+    onLog?.call('🚀 [Phase 3] 啟動異步 OCR 佇列 啟動異步 OCR 佇列 啟動異步 OCR 佇列，共 ${processedChunks.length} 塊');
     
-    final String systemInstruction = '你是嚴格的OCR，只將文字、標點符號辨識出來，如果是標題請用{title}標記。沒有文字請輸出「沒有找到文字喔」。';
+    final String systemInstruction = 
+      '你是一個精準的文字轉錄 OCR 引擎。\\n\\n'
+      '【執行規則】\\n'
+      '1. 【只】辨識主要正文與標點符號。\\n'
+      '2. 【只】對標題加上標籤：{title}標題內容{title}。\\n'
+      '3. 【只】輸出肉眼可見的字符，嚴禁腦補、修復、翻譯或總結。\\n\\n'
+      '【強制忽略（直接視為空白）】\\n'
+      '* 所有發音輔助標記（如中文注音/拼音、英文音標/上標、阿拉伯文 Harakat/動符/變音符號）。\\n'
+      '* 所有非文字元素（插圖、花紋、頁碼、框線）。';
 
     for (int i = 0; i < processedChunks.length; i++) {
       if (i > 0) {
@@ -568,16 +582,25 @@ class GeminiService {
           topModels: topModels,
           apiKey: apiKey,
           data: {
+            "system_instruction": {
+              "parts": [
+                {"text": systemInstruction}
+              ]
+            },
             "contents": [
               {
                 "role": "user",
                 "parts": [
-                  {"text": systemInstruction},
                   {"inlineData": {"mimeType": "image/jpeg", "data": chunkBase64}}
                 ]
               }
             ],
-            "generationConfig": {"temperature": 0.0, "responseMimeType": "text/plain"}
+            "generationConfig": {
+              "temperature": 0.0,
+              "topP": 1.0,
+              "topK": 1,
+              "responseMimeType": "text/plain"
+            }
           },
           onLog: onLog
         );
