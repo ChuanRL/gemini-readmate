@@ -493,19 +493,29 @@ class GeminiService {
 請分析這張圖片，並以 JSON 格式輸出：
 {
   "layout_analysis": {
-    "binding_direction": "rtl", // 直排為 rtl，橫排為 ltr
-    "spine_x": 500 // 書脊 (Spine) 的 X 座標 (0-1000)，用來將畫面分為左右兩頁
+    "binding_direction": "rtl" // 直排為 rtl，橫排為 ltr
   },
-  "text_blocks": [
+  "right_page": [
     {
-      "content_type": "text", // Enum ['text', 'illustration', 'background'] (CRITICAL: Only output boxes where this is 'text')
-      "preview_text": "小明走", // String (Extract the first 3 characters you see to prove it is text. If none, leave empty)
-      "box": [ymin, xmin, ymax, xmax] // 該區塊的範圍 (0-1000)
+      "content_type": "text", // 只能是 text
+      "preview_text": "小明", // 摘錄前兩個字以證明是文字
+      "box": [ymin, xmin, ymax, xmax] // ⚠️ CRITICAL: 請將屬於同一段落的所有相鄰文字行「合併 (Group)」為一個大的 Bounding Box，絕對不要將每一行拆成獨立的框！
+    }
+  ],
+  "left_page": [
+    {
+      "content_type": "text",
+      "preview_text": "走著",
+      "box": [ymin, xmin, ymax, xmax]
     }
   ]
 }
 
-【強制排除規則 - CRITICAL: You are an OCR extraction engine. You MUST IGNORE all illustrations, grass, animals, characters, and background art. ONLY output bounding boxes for actual readable text.】
+【物理書脊錨點 (Spine Anchor)】
+這是一張跨頁圖片，中間有一條垂直的書脊（Spine）。請在視覺上切分畫面，將書脊右邊的段落放入 `right_page`，左邊放入 `left_page`。
+
+【強制排除規則 - CRITICAL】
+[IGNORE ALL illustrations, drawings, and non-text graphical elements. ONLY extract text blocks.]
 嚴格排除所有插畫、背景圖案、藤蔓、草地、邊框等非文字元素。如果你看到的是插圖，絕對不可以框選！
 
 請只輸出 JSON，不要有任何 Markdown 標記，不要有 ```json。
@@ -539,32 +549,21 @@ class GeminiService {
     }
 
     String bindingDirection = layoutJson['layout_analysis']?['binding_direction']?.toString().toLowerCase() ?? 'ltr';
-    int spineX = layoutJson['layout_analysis']?['spine_x'] ?? 500;
 
-    List<dynamic> allBlocks = layoutJson['text_blocks'] ?? [];
+    List<dynamic> rightPageRaw = layoutJson['right_page'] ?? [];
+    List<dynamic> leftPageRaw = layoutJson['left_page'] ?? [];
     
     // 過濾掉非文字或沒有 box 的區塊
-    var validBlocks = allBlocks.where((b) {
+    bool isValidBlock(dynamic b) {
       if (b['box'] == null || b['box'].length != 4) return false;
-      if (b['content_type'] != 'text') return false;
+      if (b['content_type'] != null && b['content_type'] != 'text') return false;
       String preview = b['preview_text']?.toString() ?? '';
       if (preview.trim().isEmpty) return false;
       return true;
-    }).toList();
-
-    List<dynamic> rightPage = [];
-    List<dynamic> leftPage = [];
-
-    for (var b in validBlocks) {
-      int xmin = b['box'][1];
-      int xmax = b['box'][3];
-      int centerX = (xmin + xmax) ~/ 2;
-      if (centerX > spineX) {
-        rightPage.add(b);
-      } else {
-        leftPage.add(b);
-      }
     }
+
+    List<dynamic> rightPage = rightPageRaw.where(isValidBlock).toList();
+    List<dynamic> leftPage = leftPageRaw.where(isValidBlock).toList();
 
     List<List<int>> modelTextBoxes = [];
     
