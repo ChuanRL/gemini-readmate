@@ -396,6 +396,53 @@ class GeminiService {
     
     List<dynamic> pages = layoutJson['pages'] ?? [];
 
+    // 解析頁面並找出最大面積
+    double maxPageArea = 0;
+    for (var p in pages) {
+      if (p['box'] != null && p['box'].length == 4) {
+        var b = p['box'];
+        double area = ((b[2] - b[0]) * (b[3] - b[1])).toDouble();
+        if (area > maxPageArea) maxPageArea = area;
+      }
+    }
+    
+    // 依據 reading_order 排序頁面
+    pages.sort((a, b) {
+      int orderA = a['reading_order'] ?? 0;
+      int orderB = b['reading_order'] ?? 0;
+      return orderA.compareTo(orderB);
+    });
+
+    List<List<int>> modelTextBoxes = [];
+    
+    for (var p in pages) {
+      if (p['box'] != null && p['box'].length == 4) {
+        var b = p['box'];
+        double area = ((b[2] - b[0]) * (b[3] - b[1])).toDouble();
+        if (area >= maxPageArea * 0.7) {
+          // 這是有效頁面，提取 text_blocks
+          List<dynamic> blocks = p['text_blocks'] ?? [];
+          // 依據 block_sequence 排序文字區塊
+          blocks.sort((a, b) {
+            int seqA = a['block_sequence'] ?? 0;
+            int seqB = b['block_sequence'] ?? 0;
+            return seqA.compareTo(seqB);
+          });
+          
+          for (var tb in blocks) {
+            if (tb['box'] != null && tb['box'].length == 4) {
+              modelTextBoxes.add(List<int>.from(tb['box']));
+            }
+          }
+        }
+      }
+    }
+    
+    if (modelTextBoxes.isEmpty) {
+        onLog?.call('⚠️ 尋標完全失敗，保留全圖');
+        modelTextBoxes.add([modelMinY, modelMinX, modelMaxY, modelMaxX]);
+    }
+
     onLog?.call('🔄 [Phase 2] 本機準備裁切... (文字朝向邊緣: $textUpwardEdge, 將旋轉 $rotation 度)');
 
     onLog?.call('🔄 [Phase 2] 背景執行緒裁切與影像處理中... (防卡頓，將旋轉 $rotation 度)');
