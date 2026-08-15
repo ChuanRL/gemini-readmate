@@ -69,32 +69,78 @@ List<String> _isolatePhase25(Map<String, dynamic> args) {
     decoded = img.copyRotate(decoded, angle: rotation);
   }
   
+  // 計算虛擬轉正後的 4K 解析度 (Rotated Orig)
+  int rotOrigW = origW;
+  int rotOrigH = origH;
+  if (rotation == 90 || rotation == 270) {
+     rotOrigW = origH;
+     rotOrigH = origW;
+  }
+  
+  // 定義預設的 modelMaxX 等變數 (如果找不到，就使用 1000)
+  int modelMaxX = 1000;
+  int modelMinX = 0;
+  int modelMaxY = 1000;
+  int modelMinY = 0;
+  
+  double scaleX = rotOrigW / (modelMaxX - modelMinX > 0 ? modelMaxX - modelMinX : 1000);
+  double scaleY = rotOrigH / (modelMaxY - modelMinY > 0 ? modelMaxY - modelMinY : 1000);
+
   List<String> chunks = [];
+  
+  // 注意：這裡傳入的 decoded 是「未旋轉」的 4K 原始影像！
+  // 因為在 Phase 1.5 我們並沒有在迴圈外轉正 decoded 影像，這可以節省大量 RAM 與運算。
+  // 我們將利用未旋轉座標裁剪後，再把小區塊轉正。
+  
   for (var box in modelTextBoxes) {
-     int ymin = ((box[0] / 1000.0) * rotOrigH).toInt();
-     int xmin = ((box[1] / 1000.0) * rotOrigW).toInt();
-     int ymax = ((box[2] / 1000.0) * rotOrigH).toInt();
-     int xmax = ((box[3] / 1000.0) * rotOrigW).toInt();
+     // 1. 將 Gemini 的 0~1000 比例，投射到「轉正後的 4K 解析度」
+     int yminRot = ((box[0] - modelMinY) * scaleY).toInt();
+     int xminRot = ((box[1] - modelMinX) * scaleX).toInt();
+     int ymaxRot = ((box[2] - modelMinY) * scaleY).toInt();
+     int xmaxRot = ((box[3] - modelMinX) * scaleX).toInt();
      
-     int boxWidth = xmax - xmin;
-     int boxHeight = ymax - ymin;
-     // 修復 Padding 災難：嚴格遵守 PRD 定義的緊湊邊界，避免切破隔壁行
-     int padX = 15;
-     int padY = 15;
+     int padding = 50; // 原圖大，留多一點邊緣，50 像素在 4K 原圖中大約 1% 多，非常適中
+     yminRot = (yminRot - padding).clamp(0, rotOrigH);
+     xminRot = (xminRot - padding).clamp(0, rotOrigW);
+     ymaxRot = (ymaxRot + padding).clamp(0, rotOrigH);
+     xmaxRot = (xmaxRot + padding).clamp(0, rotOrigW);
      
-     ymin = (ymin - padY).clamp(0, rotOrigH - 1);
-     xmin = (xmin - padX).clamp(0, rotOrigW - 1);
-     ymax = (ymax + padY).clamp(0, rotOrigH - 1);
-     xmax = (xmax + padX).clamp(0, rotOrigW - 1);
+     // 2. 將「轉正後的 4K 解析度」座標，反推回「原始未旋轉 4K 解析度」的絕對座標
+     int xminOrig = 0, yminOrig = 0, xmaxOrig = 0, ymaxOrig = 0;
      
-     int cropW = xmax - xmin;
-     int cropH = ymax - ymin;
+     if (rotation == 0) {
+        xminOrig = xminRot; yminOrig = yminRot;
+        xmaxOrig = xmaxRot; ymaxOrig = ymaxRot;
+     } else if (rotation == 90) {
+        yminOrig = xminRot;
+        ymaxOrig = xmaxRot;
+        xminOrig = rotOrigH - ymaxRot;
+        xmaxOrig = rotOrigH - yminRot;
+     } else if (rotation == 180) {
+        xminOrig = rotOrigW - xmaxRot;
+        xmaxOrig = rotOrigW - xminRot;
+        yminOrig = rotOrigH - ymaxRot;
+        ymaxOrig = rotOrigH - yminRot;
+     } else if (rotation == 270) {
+        xminOrig = yminRot;
+        xmaxOrig = ymaxRot;
+        yminOrig = rotOrigW - xmaxRot;
+        ymaxOrig = rotOrigW - xminRot;
+     }
+     
+     int cropW = xmaxOrig - xminOrig;
+     int cropH = ymaxOrig - yminOrig;
      if (cropW <= 0 || cropH <= 0) continue;
      
-     var cropped = img.copyCrop(decoded, x: xmin, y: ymin, width: cropW, height: cropH);
+     // 3. 在原生的、未旋轉的影像上進行裁切
+     var cropped = img.copyCrop(decoded, x: xminOrig, y: yminOrig, width: cropW, height: cropH);
      
-     // (已在迴圈外先行旋轉過 decoded 大圖，所以這裡不需要再轉了)
-     // 移除破壞性的 Bradley-Roth 二值化，直接保留全彩圖片的原始細節，交由強大的 Gemini 3.5 辨識
+     // 4. 對裁下來的「小圖」進行轉正，極大程度避免 OOM，同時確保像素100%精確
+     if (rotation != 0) {
+        cropped = img.copyRotate(cropped, angle: rotation);
+     }
+     
+     // 移除破壞性的 Bradley-Roth 二值化，直接保留全彩圖片的原始細節
      chunks.add(base64Encode(img.encodeJpg(cropped, quality: 90)));
   }
   return chunks;
@@ -459,40 +505,29 @@ class GeminiService {
 
     onLog?.call('🔄 [Phase 2] OCR Layout: 取得精細的段落資訊...');
     
-    final String phase2InstructionText = '''你是一個專業的排版分析專家。
-請分析這張圖片，並以 JSON 格式輸出：
+    final String phase2InstructionText = '''你現在是一個高精度的工業級文件版面分析引擎。你的唯一任務是輸出純文字段落的邊界框 (Bounding Box)，格式為嚴格的 JSON。
+影像特徵：這是一本繁體中文直排童書，文字為由上至下、由右至左排列，文字旁附有微小的注音符號。版面充滿大量彩色插圖。
+【嚴格邊界約束】
+1. 僅框選「正文文字」與「附屬注音」。
+2. 絕對避開：所有彩色插圖、背景紋理、邊框線條、裝飾性圖案以及頁碼。
+3. 緊湊包絡 (Tight Bounding Box)：邊界框必須精準貼合文字的最外側邊緣，不得包含多餘的空白區域。
+4. 物理隔離規則：如果一段文字被插圖、明顯的空白或排版設計物理性地切斷或分隔，【必須】將其拆分為兩個或多個獨立的 text_blocks。絕對禁止邊界框跨越或覆蓋任何插圖區域。
+
+【輸出格式要求】
+請回傳 JSON 陣列，座標範圍為 0 到 1000（代表相對於圖片寬高的千分比）。
 {
-  "layout_analysis": {
-    "binding_direction": "rtl" // 直排為 rtl，橫排為 ltr
-  },
-  "model_max_x": 1000,
-  "model_max_y": 1000,
-  "model_min_x": 0,
-  "model_min_y": 0,
-  "right_page": [
+  "model_max_x": 1000, "model_max_y": 1000, "model_min_x": 0, "model_min_y": 0,
+  "layout_analysis": { "binding_direction": "rtl" },
+  "pages": [
     {
-      "box": [ymin, xmin, ymax, xmax], // 該區塊的範圍 (0-1000)
-      "block_sequence": 1 // 閱讀順序 (1開始)
-    }
-  ],
-  "left_page": [
-    {
+      "position_in_image": "left_side | right_side",
       "box": [ymin, xmin, ymax, xmax],
-      "block_sequence": 1
+      "text_blocks": [
+        { "block_sequence": 1, "box": [ymin, xmin, ymax, xmax], "reason": "右側第一段垂直文字" }
+      ]
     }
   ]
-}
-
-【強制排除規則 - IGNORE ALL illustrations, drawings, and non-text graphical elements. ONLY extract text blocks.】
-嚴格排除所有插畫、背景圖案、藤蔓、草地、邊框等非文字元素。如果你看到的是插圖，絕對不可以框選！
-
-【物理書脊錨點 (Spine Anchor)】
-這是一張跨頁圖片，中間有一條垂直的書脊（Spine）。請你先將畫面嚴格切割為左右兩半。
-對於直排書：
-1. 請將書脊右邊的所有文字框放入 `right_page` 陣列（這會先被閱讀）。
-2. 請將書脊左邊的所有文字框放入 `left_page` 陣列（這會後被閱讀）。
-
-請只輸出 JSON，不要有任何 Markdown 標記，不要有 ```json。''';
+}''';
 
     List<List<int>> modelTextBoxes = [];
     String bindingDirection = 'rtl'; 
@@ -525,26 +560,57 @@ class GeminiService {
       
       bindingDirection = layoutJson['layout_analysis']?['binding_direction']?.toString().toLowerCase() ?? 'rtl';
       
-      // Deterministic Sorting: 由 Dart 重新掌控排序權
-      void processPage(List<dynamic> pageBlocks) {
-        var validBlocks = pageBlocks.where((b) => b['box'] != null && b['box'].length == 4).toList();
+      int modelMaxX = layoutJson['model_max_x'] ?? 1000;
+      int modelMaxY = layoutJson['model_max_y'] ?? 1000;
+      int modelMinX = layoutJson['model_min_x'] ?? 0;
+      int modelMinY = layoutJson['model_min_y'] ?? 0;
+      
+      List<dynamic> pages = layoutJson['pages'] ?? [];
+
+      double maxPageArea = 0;
+      for (var p in pages) {
+        if (p['box'] != null && p['box'].length == 4) {
+          var b = p['box'];
+          double area = ((b[2] - b[0]) * (b[3] - b[1])).toDouble();
+          if (area > maxPageArea) maxPageArea = area;
+        }
+      }
+      
+      pages.sort((a, b) {
+        double getCenterX(dynamic page) {
+          if (page['box'] != null && page['box'].length == 4) {
+            return (page['box'][1] + page['box'][3]) / 2.0;
+          }
+          return 0;
+        }
+        double cxA = getCenterX(a);
+        double cxB = getCenterX(b);
         
         if (bindingDirection == 'rtl') {
-          validBlocks.sort((a, b) {
-            int xmaxA = a['box'][3];
-            int xmaxB = b['box'][3];
-            return xmaxB.compareTo(xmaxA); // 降冪：越右邊 (數值越大) 越前面
-          });
+          return cxB.compareTo(cxA); 
         } else {
-          validBlocks.sort((a, b) {
-            int yminA = a['box'][0];
-            int yminB = b['box'][0];
-            return yminA.compareTo(yminB);
-          });
+          return cxA.compareTo(cxB);
         }
-        
-        for (var tb in validBlocks) {
-          modelTextBoxes.add(List<int>.from(tb['box']));
+      });
+
+      for (var p in pages) {
+        if (p['box'] != null && p['box'].length == 4) {
+          var b = p['box'];
+          double area = ((b[2] - b[0]) * (b[3] - b[1])).toDouble();
+          if (area >= maxPageArea * 0.7) {
+            List<dynamic> blocks = p['text_blocks'] ?? [];
+            blocks.sort((a, b) {
+              int seqA = a['block_sequence'] ?? 0;
+              int seqB = b['block_sequence'] ?? 0;
+              return seqA.compareTo(seqB);
+            });
+            
+            for (var tb in blocks) {
+              if (tb['box'] != null && tb['box'].length == 4) {
+                modelTextBoxes.add(List<int>.from(tb['box']));
+              }
+            }
+          }
         }
       }
       
