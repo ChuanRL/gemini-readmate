@@ -73,12 +73,12 @@ List<String> _isolatePhase25(Map<String, dynamic> args) {
      
      int boxWidth = xmax - xmin;
      int boxHeight = ymax - ymin;
-     // 將原本 15% 的寬容度調降為 10%，避免擴張過大吃進插圖
-     int padX = (boxWidth * 0.10).toInt();
-     int padY = (boxHeight * 0.10).toInt();
+     // 恢復 15% 的寬容度，吸收 Flash-Lite 的座標點擊誤差
+     int padX = (boxWidth * 0.15).toInt();
+     int padY = (boxHeight * 0.15).toInt();
      
-     // 最低安全值從 2% (80px) 降至 1% (40px)，防止過度擴張
-     int minPad = (math.max(rotOrigW, rotOrigH) * 0.01).toInt();
+     // 恢復最低安全值 2% (例如 4000 解析度下的 80px)，徹底防止切破邊緣文字
+     int minPad = (math.max(rotOrigW, rotOrigH) * 0.02).toInt();
      padX = math.max(padX, minPad);
      padY = math.max(padY, minPad);
      
@@ -532,13 +532,12 @@ class GeminiService {
 這是一張跨頁圖片，中間有一條垂直的書脊（Spine）。請在視覺上切分畫面，將書脊右邊的段落放入 `right_page`，左邊放入 `left_page`。
 
 【強制排版規則 - CRITICAL】
-我們不要破碎的文字行！請以「完整的段落」為單位進行框選。一個段落通常包含多行相鄰的文字。請直接回傳覆蓋整個段落的大 Bounding Box。
-【絕對緊貼規則 - CRITICAL】
-Bounding Box 必須絕對緊貼文字的邊緣！寧願框得小一點，也絕對不允許將旁邊的插圖、線條或書脊納入框內。
+請將畫面上具有視覺關聯的文字群組框選起來。它可以是一個「多行的段落」，也可以是「單獨的一句話」，或者是「獨立的標題」。請依據文字的間距自然劃分。
+【保字絕對完整規則 - CRITICAL】
+Bounding Box 必須完整包覆該區塊內的所有文字！絕對不可以切斷、腰斬任何文字的邊緣！文字完整度是最高優先級。
 
-【強制排除規則 - CRITICAL】
-[IGNORE ALL illustrations, drawings, and non-text graphical elements. ONLY extract text blocks.]
-嚴格排除所有插畫、背景圖案、動物毛髮、藤蔓、草地、邊框等非文字圖形。如果你看到的是圖畫，絕對不可以框選！
+【排除圖形規則】
+在確保不切破文字的前提下，盡可能不要將旁邊的插畫、動物毛髮、藤蔓、草地、邊框等非文字圖形劃入框內。但若文字與插圖過於接近，以保全文字完整為主。
 
 請只輸出 JSON，不要有任何 Markdown 標記，不要有 ```json。
 ''';
