@@ -512,16 +512,22 @@ class GeminiService {
       return;
     }
 
-    onLog?.call('🔄 [Phase 2] OCR Layout: 取得精細的垂直行資訊...');
+    onLog?.call('🔄 [Phase 2] OCR Layout: 取得精細的段落資訊...');
     
     final String phase2InstructionText = '''
 Analyze the provided document image. This is a children's book with VERTICAL Chinese text.
 Characters are read from top to bottom, and columns are arranged from right to left.
-Detect EVERY SINGLE VERTICAL LINE of text and provide its bounding box.
-Return a JSON list where each item represents ONE VERTICAL TEXT LINE.
-DO NOT group multiple lines into paragraphs. Output exactly ONE box per vertical line.
-For each line, extract its text content and its bounding box in [ymin, xmin, ymax, xmax] format.
-The coordinates should be normalized to a 0-1000 scale.
+
+Your task is to detect FULL, COHERENT PARAGRAPHS and provide their bounding boxes.
+- CRITICAL: DO NOT merge the entire page into one gigantic paragraph! 
+- Segment the text naturally: A paragraph is a small group of text lines that logically belong together. If there is a noticeable horizontal gap between columns, or a natural break in the dialogue/story, separate them into DIFFERENT paragraphs.
+- Treat short, isolated text elements (like onomatopoeia, e.g., "嗡嗡嗡......" or short dialogues) as their OWN distinct paragraphs. They MUST NOT be ignored, lost, or merged randomly into other unrelated paragraphs.
+- It is acceptable if the paragraph bounding box slightly overlaps with background illustrations, as long as it fully captures the text.
+- Preserve the natural reading order (Right to Left for vertical text).
+
+Return a JSON list where each item represents ONE PARAGRAPH.
+For each paragraph, extract its text content and its bounding box in [ymin, xmin, ymax, xmax] format.
+The coordinates MUST be normalized to a 0-1000 scale.
 ''';
 
     List<List<int>> modelTextBoxes = [];
@@ -565,76 +571,25 @@ The coordinates should be normalized to a 0-1000 scale.
       );
       
       final text = p2Response.data['candidates'][0]['content']['parts'][0]['text'] as String;
-      List<dynamic> lineLevelData = jsonDecode(text);
+      List<dynamic> paragraphData = jsonDecode(text);
       
-      List<Map<String, dynamic>> validLines = [];
-      for (var l in lineLevelData) {
-        if (l['box_2d'] != null && l['box_2d'].length == 4) {
-           List<int> b = List<int>.from(l['box_2d']);
-           int ymin = ((b[0] / 1000.0) * rotOrigH).toInt();
-           int xmin = ((b[1] / 1000.0) * rotOrigW).toInt();
-           int ymax = ((b[2] / 1000.0) * rotOrigH).toInt();
-           int xmax = ((b[3] / 1000.0) * rotOrigW).toInt();
-           validLines.add({
-             'xmin': xmin, 'ymin': ymin, 'xmax': xmax, 'ymax': ymax
+      List<Map<String, dynamic>> validParagraphs = [];
+      for (var p in paragraphData) {
+        if (p['box_2d'] != null && p['box_2d'].length == 4) {
+           List<int> b = List<int>.from(p['box_2d']);
+           validParagraphs.add({
+             'text': p['text'],
+             'box': b,
+             'xmax': b[3] // 用於右至左排序
            });
         }
       }
       
-      // Deterministic Grouping: 依據 X 座標將垂直行合併為段落
-      validLines.sort((a, b) => (b['xmax'] as int).compareTo(a['xmax'] as int));
+      // Deterministic Sorting: 依據 X 座標將段落由右至左排序 (rtl)
+      validParagraphs.sort((a, b) => (b['xmax'] as int).compareTo(a['xmax'] as int));
       
-      List<List<Map<String, dynamic>>> paragraphs = [];
-      List<Map<String, dynamic>> currentParagraph = [];
-      
-      for (var line in validLines) {
-         if (currentParagraph.isEmpty) {
-            currentParagraph.add(line);
-            continue;
-         }
-         var lastLine = currentParagraph.last;
-         int xGap = (lastLine['xmin'] as int) - (line['xmax'] as int);
-         
-         double yCenterLast = ((lastLine['ymin'] as int) + (lastLine['ymax'] as int)) / 2.0;
-         double yCenterCurr = ((line['ymin'] as int) + (line['ymax'] as int)) / 2.0;
-         double yDistance = (yCenterLast - yCenterCurr).abs();
-         
-         int maxHLast = (lastLine['ymax'] as int) - (lastLine['ymin'] as int);
-         int maxHCurr = (line['ymax'] as int) - (line['ymin'] as int);
-         double maxYDistance = (maxHLast > maxHCurr ? maxHLast : maxHCurr) * 0.7;
-         
-         double avgLineWidth = (((lastLine['xmax'] as int) - (lastLine['xmin'] as int)) + 
-                                ((line['xmax'] as int) - (line['xmin'] as int))) / 2.0;
-         double maxGap = avgLineWidth * 3.5;
-         if (rotOrigW * 0.05 > maxGap) {
-            maxGap = rotOrigW * 0.05;
-         }
-         
-         // 如果水平間距不大，且垂直對齊，則屬於同一段落
-         if (xGap < maxGap && xGap > -maxGap && yDistance < maxYDistance) {
-             currentParagraph.add(line);
-         } else {
-             paragraphs.add(currentParagraph);
-             currentParagraph = [line];
-         }
-      }
-      if (currentParagraph.isNotEmpty) {
-         paragraphs.add(currentParagraph);
-      }
-      
-      for (var p in paragraphs) {
-         int xmin = p.map((l) => l['xmin'] as int).reduce((a, b) => a < b ? a : b);
-         int ymin = p.map((l) => l['ymin'] as int).reduce((a, b) => a < b ? a : b);
-         int xmax = p.map((l) => l['xmax'] as int).reduce((a, b) => a > b ? a : b);
-         int ymax = p.map((l) => l['ymax'] as int).reduce((a, b) => a > b ? a : b);
-         
-         // 轉回 0-1000 給 Phase 2.5 使用
-         int b0 = (ymin * 1000.0 / rotOrigH).toInt();
-         int b1 = (xmin * 1000.0 / rotOrigW).toInt();
-         int b2 = (ymax * 1000.0 / rotOrigH).toInt();
-         int b3 = (xmax * 1000.0 / rotOrigW).toInt();
-         
-         modelTextBoxes.add([b0, b1, b2, b3]);
+      for (var p in validParagraphs) {
+         modelTextBoxes.add(p['box'] as List<int>);
       }
     } catch (e) {
       onLog?.call('⚠️ [Phase 2] Layout 失敗: $e');
