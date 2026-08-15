@@ -53,103 +53,6 @@ Map<String, dynamic> _isolatePhase15(Map<String, dynamic> args) {
   };
 }
 
-List<String> _isolatePhase25(Map<String, dynamic> args) {
-  final String imagePath = args['imagePath'];
-  final List<List<int>> modelTextBoxes = args['modelTextBoxes'];
-  final int rotOrigH = args['rotOrigH'];
-  final int rotOrigW = args['rotOrigW'];
-  final int rotation = args['rotation'];
-
-  final bytes = File(imagePath).readAsBytesSync();
-  var decoded = img.decodeImage(bytes);
-  if (decoded == null) return [];
-  
-  // 【關鍵 Bug 修復】將原始圖片旋轉為正向，才能與轉正後的座標對齊！
-  if (rotation != 0) {
-    decoded = img.copyRotate(decoded, angle: rotation);
-  }
-  
-  List<String> chunks = [];
-  for (var box in modelTextBoxes) {
-     int ymin = ((box[0] / 1000.0) * rotOrigH).toInt();
-     int xmin = ((box[1] / 1000.0) * rotOrigW).toInt();
-     int ymax = ((box[2] / 1000.0) * rotOrigH).toInt();
-     int xmax = ((box[3] / 1000.0) * rotOrigW).toInt();
-     
-     int boxWidth = xmax - xmin;
-     int boxHeight = ymax - ymin;
-     // 恢復 15% 的寬容度，吸收 Flash-Lite 的座標點擊誤差
-     int padX = (boxWidth * 0.15).toInt();
-     int padY = (boxHeight * 0.15).toInt();
-     
-     // 恢復最低安全值 2% (例如 4000 解析度下的 80px)，徹底防止切破邊緣文字
-     int minPad = (math.max(rotOrigW, rotOrigH) * 0.02).toInt();
-     padX = math.max(padX, minPad);
-     padY = math.max(padY, minPad);
-     
-     ymin = (ymin - padY).clamp(0, rotOrigH - 1);
-     xmin = (xmin - padX).clamp(0, rotOrigW - 1);
-     ymax = (ymax + padY).clamp(0, rotOrigH - 1);
-     xmax = (xmax + padX).clamp(0, rotOrigW - 1);
-     
-     int cropW = xmax - xmin;
-     int cropH = ymax - ymin;
-     if (cropW <= 0 || cropH <= 0) continue;
-     
-     var cropped = img.copyCrop(decoded, x: xmin, y: ymin, width: cropW, height: cropH);
-     
-     // (已在迴圈外先行旋轉過 decoded 大圖，所以這裡不需要再轉了)
-     var grayImage = img.grayscale(cropped);
-     int cropWidth = grayImage.width;
-     int cropHeight = grayImage.height;
-
-     List<int> integral = List<int>.filled(cropWidth * cropHeight, 0);
-     for (int y = 0; y < cropHeight; y++) {
-       int sum = 0;
-       for (int x = 0; x < cropWidth; x++) {
-         int pixelValue = grayImage.getPixel(x, y).r.toInt();
-         sum += pixelValue;
-         if (y == 0) {
-           integral[y * cropWidth + x] = sum;
-         } else {
-           integral[y * cropWidth + x] = integral[(y - 1) * cropWidth + x] + sum;
-         }
-       }
-     }
-
-     int s = cropWidth ~/ 8;
-     int s2 = s ~/ 2;
-     double t = 0.12; 
-
-     for (int y = 0; y < cropHeight; y++) {
-       for (int x = 0; x < cropWidth; x++) {
-         int x1 = (x - s2).clamp(0, cropWidth - 1);
-         int x2 = (x + s2).clamp(0, cropWidth - 1);
-         int y1 = (y - s2).clamp(0, cropHeight - 1);
-         int y2 = (y + s2).clamp(0, cropHeight - 1);
-
-         int count = (x2 - x1 + 1) * (y2 - y1 + 1);
-         
-         int sum = integral[y2 * cropWidth + x2];
-         if (x1 > 0 && y1 > 0) sum += integral[(y1 - 1) * cropWidth + (x1 - 1)];
-         if (y1 > 0) sum -= integral[(y1 - 1) * cropWidth + x2];
-         if (x1 > 0) sum -= integral[y2 * cropWidth + (x1 - 1)];
-
-         int mean = sum ~/ count;
-         int pixelValue = grayImage.getPixel(x, y).r.toInt();
-
-         if (pixelValue < (mean * (1.0 - t))) {
-           grayImage.setPixelRgba(x, y, 0, 0, 0, 255);
-         } else {
-           grayImage.setPixelRgba(x, y, 255, 255, 255, 255);
-         }
-       }
-     }
-     
-     chunks.add(base64Encode(img.encodeJpg(grayImage, quality: 90)));
-  }
-  return chunks;
-}
 // -----------------------------------------------------------
 
 /// Gemini 服務層 (2026 終極版面裁切與自動切塊架構)：
@@ -522,6 +425,7 @@ Your task is to detect FULL, COHERENT PARAGRAPHS and provide their bounding boxe
 - CRITICAL: DO NOT merge the entire page into one gigantic paragraph! 
 - Segment the text naturally: A paragraph is a small group of text lines that logically belong together. If there is a noticeable horizontal gap between columns, or a natural break in the dialogue/story, separate them into DIFFERENT paragraphs.
 - Treat short, isolated text elements (like onomatopoeia, e.g., "嗡嗡嗡......" or short dialogues) as their OWN distinct paragraphs. They MUST NOT be ignored, lost, or merged randomly into other unrelated paragraphs.
+- For story titles, wrap the text with {title} and {title}, for example: {title}大獅子和小蚊子{title}.
 - It is acceptable if the paragraph bounding box slightly overlaps with background illustrations, as long as it fully captures the text.
 - Preserve the natural reading order (Right to Left for vertical text).
 
@@ -597,144 +501,41 @@ The coordinates MUST be normalized to a 0-1000 scale.
       return;
     }
 
-    if (modelTextBoxes.isEmpty) {
-        onLog?.call('⚠️ 尋標完全失敗，保留全圖');
-        modelTextBoxes.add([0, 0, 1000, 1000]);
+    if (validParagraphs.isEmpty) {
+        onLog?.call('⚠️ 尋標完全失敗，無法辨識任何段落');
+        yield {'isBook': false, 'text': ''};
+        return;
     } else {
-        onLog?.call('🔄 最終段落數: ${modelTextBoxes.length}');
+        onLog?.call('🔄 最終段落數: ${validParagraphs.length}');
     }
 
-    onLog?.call('🔄 [Phase 2.5] 擁抱現實：Isolate 直接裁切高解析大圖...');
-    
-    // 取出原始 4K 圖片的寬高，作為 0~1000 的映射基準 (已在上方宣告 rotOrigW, rotOrigH)
-
-    final List<String> processedChunks = await Isolate.run(_createTask({
-      'imagePath': imagePath,
-      'modelTextBoxes': modelTextBoxes,
-      'rotOrigH': rotOrigH,
-      'rotOrigW': rotOrigW,
-      'rotation': rotation,
-    }, _isolatePhase25));
-
-    onLog?.call('🚀 [Phase 3] 啟動異步 OCR 佇列，共 ${processedChunks.length} 塊');
-    
-    final String systemInstruction = 
-      '你是一個精準的文字轉錄 OCR 引擎。\n\n'
-      '【執行規則】\n'
-      '1. 【只】辨識主要正文與標點符號。\n'
-      '2. 【只】對標題加上標籤：{title}標題內容{title}。\n'
-      '3. 【只】輸出肉眼清晰可見的真實文字，嚴禁腦補、修復、翻譯或總結。\n\n'
-      '【強制忽略（直接視為空白）】\n'
-      '* 所有發音輔助標記（如中文注音/拼音、英文音標/上標、阿拉伯文 Harakat/動符/變音符號）。\n'
-      '* 所有非文字元素（插圖、動物毛髮、花紋、頁碼、框線）。\n'
-      '【CRITICAL 防幻覺指令】\n'
-      '如果你收到的圖片主要是插畫、圖形、物體表面，且沒有清晰完整的文字，請立刻輸出 [NO_TEXT]。絕對禁止將圖形紋理或雜訊解讀為文字！';
+    onLog?.call('🚀 [Phase 3 Bypass] 直接輸出 Phase 2 提取的文字結果 (無須二次裁切辨識)');
 
     final controller = StreamController<Map<String, dynamic>>();
 
-    Future<void> processChunksWithRateLimit() async {
-      for (int i = 0; i < processedChunks.length; i++) {
-        String chunkBase64 = processedChunks[i];
-        if (chunkBase64.isEmpty) continue;
-
-        onLog?.call('▶️ 發送 Chunk ${i + 1} / ${processedChunks.length} (RPM限流發送)');
-
-        // --- 偵錯用：將送給 OCR 的圖片儲存到 Download/unupload ---
-        try {
-          final dir = Directory('/storage/emulated/0/Download/unupload');
-          if (!await dir.exists()) {
-            await dir.create(recursive: true);
-          }
-          final file = File('${dir.path}/ocr_chunk_${DateTime.now().millisecondsSinceEpoch}_$i.jpg');
-          await file.writeAsBytes(base64Decode(chunkBase64));
-          onLog?.call('📁 已儲存 OCR 裁切圖: ${file.path}');
-        } catch (e) {
-          onLog?.call('⚠️ 無法儲存裁切圖: $e');
-        }
-        // --------------------------------------------------------
-
-        bool success = false;
-        List<Map<String, dynamic>> chunkBlocks = [];
-
-        try {
-          final response = await _executeWithFallback(
-            dio: dio,
-            topModels: topModels,
-            apiKey: apiKey,
-            data: {
-              "system_instruction": {
-                "parts": [
-                  {"text": systemInstruction}
-                ]
-              },
-              "contents": [
-                {
-                  "role": "user",
-                  "parts": [
-                    {"inlineData": {"mimeType": "image/jpeg", "data": chunkBase64}}
-                  ]
-                }
-              ],
-              "generationConfig": {
-                "temperature": 0.0,
-                "topP": 1.0,
-                "topK": 1,
-                "responseMimeType": "text/plain"
-              }
-            },
-            onLog: onLog
-          );
-
-          final List<dynamic>? candidates = response.data['candidates'];
-          if (candidates == null || candidates.isEmpty) {
-            throw Exception('API 沒有回傳 candidates 陣列，可能是模型拒絕回答或結構異常');
-          }
-          final content = candidates[0]['content'];
-          if (content == null) {
-            throw Exception('API 回傳的 candidates 缺乏 content');
-          }
-          final List<dynamic>? parts = content['parts'];
-          if (parts == null || parts.isEmpty) {
-            throw Exception('API 回傳的 content 缺乏 parts');
-          }
-          final String text = parts[0]['text']?.toString() ?? '';
-          
-          if (text.trim() == '[NO_TEXT]' || text.trim().isEmpty) {
-            onLog?.call('✅ Chunk ${i + 1} 辨識為無文字區域，已跳過');
-          } else {
-            chunkBlocks.add({
-              'block_type': text.contains('{title}') ? 'TITLE' : 'STORY_TEXT',
-              'text': text.replaceAll('{title}', '').trim()
-            });
-            success = true;
-            onLog?.call('✅ Chunk ${i + 1} 辨識成功');
-          }
-        } catch (e) {
-          onLog?.call('❌ Chunk ${i + 1} 辨識失敗 ($e)');
-        }
-
-        if (chunkBlocks.isNotEmpty) {
-          controller.add({
-            'isBook': true,
-            'blocks': chunkBlocks,
-            'chunkIndex': i,
-            'totalChunks': processedChunks.length
-          });
-        }
+    Future<void> processDirectly() async {
+      for (int i = 0; i < validParagraphs.length; i++) {
+        final text = validParagraphs[i]['text'] as String;
         
-        // --- 15 RPM Rate Limiting ---
-        // 為了避免觸發 429 限制 (每分鐘 15 次，約每 4 秒 1 次)，在最後一個 chunk 以外皆強制等待
-        if (i < processedChunks.length - 1) {
-          onLog?.call('⏳ 等待 4.1 秒以符合 15 RPM 限制...');
-          await Future.delayed(const Duration(milliseconds: 4100));
-        }
+        List<Map<String, dynamic>> chunkBlocks = [{
+          'block_type': text.contains('{title}') ? 'TITLE' : 'STORY_TEXT',
+          'text': text.replaceAll('{title}', '').trim()
+        }];
+
+        controller.add({
+          'isBook': true,
+          'blocks': chunkBlocks,
+          'chunkIndex': i,
+          'totalChunks': validParagraphs.length
+        });
+        
+        // 稍微延遲讓 UI 平順處理 (無須等待 4 秒，因為不用發送額外 API 請求)
+        await Future.delayed(const Duration(milliseconds: 100));
       }
-      
       controller.close();
     }
     
-    // 啟動循序處理
-    processChunksWithRateLimit();
+    processDirectly();
 
     yield* controller.stream;
   }
