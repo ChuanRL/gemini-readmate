@@ -438,11 +438,11 @@ class GeminiService {
     onLog?.call('🔄 [Phase 1] Pre-Rotation: 偵測圖片旋轉角度...');
     
     final phase1Instruction = 
-      'Analyze this image of a book page. The image might be taken sideways and slightly skewed. '
-      '1. Which direction does the top ("head") of the characters point in this photo? (up, down, left, right)\n'
-      '2. What is the fine skew angle of the text lines in degrees? (0-45)\n'
-      '3. Is this fine skew "clockwise" or "counter-clockwise" relative to its main direction?\n'
-      'Output JSON exactly like this: {"text_top_points_to": "right", "skew_degrees": 7, "skew_direction": "counter-clockwise"}';
+      'Analyze this book page.\n'
+      'Output a JSON with exactly two keys:\n'
+      '1. "major_rotation": The main clockwise rotation needed to make the text perfectly upright. Choose ONLY from [0, 90, 180, 270].\n'
+      '2. "fine_skew": The additional fine rotation needed (Integer from -45 to 45). Positive means clockwise, negative means counter-clockwise.\n'
+      'Example schema: {"major_rotation": 0, "fine_skew": 0}';
 
     int rotation = 0;
     try {
@@ -467,28 +467,13 @@ class GeminiService {
       final text = p1Response.data['candidates'][0]['content']['parts'][0]['text'] as String;
       final layoutJson = jsonDecode(text);
       
-      int baseRotation = 0;
-      switch (layoutJson['text_top_points_to']) {
-        case 'right': baseRotation = 270; break;
-        case 'left': baseRotation = 90; break;
-        case 'down': baseRotation = 180; break;
-        case 'up':
-        default: baseRotation = 0; break;
-      }
+      int majorRotation = (layoutJson['major_rotation'] as num?)?.toInt() ?? 0;
+      int fineSkew = (layoutJson['fine_skew'] as num?)?.toInt() ?? 0;
       
-      int skew = (layoutJson['skew_degrees'] as num?)?.toInt() ?? 0;
-      String dir = layoutJson['skew_direction']?.toString().toLowerCase() ?? '';
-      
-      if (dir == 'clockwise') {
-        rotation = baseRotation + skew;
-      } else if (dir == 'counter-clockwise') {
-        rotation = baseRotation - skew;
-      } else {
-        rotation = baseRotation;
-      }
-      
+      rotation = majorRotation + fineSkew;
       rotation = (rotation + 360) % 360;
-      onLog?.call('✅ 解析主方向 ${layoutJson['text_top_points_to']} 加微調 ($skew $dir) -> 最終旋轉 $rotation 度');
+      
+      onLog?.call('✅ 解析主旋轉 $majorRotation 加微調 $fineSkew -> 最終旋轉 $rotation 度');
     } catch (e) {
       onLog?.call('⚠️ [Phase 1] 測量角度失敗，預設不旋轉: $e');
     }
@@ -548,10 +533,12 @@ class GeminiService {
 
 【強制排版規則 - CRITICAL】
 我們不要破碎的文字行！請以「完整的段落」為單位進行框選。一個段落通常包含多行相鄰的文字。請直接回傳覆蓋整個段落的大 Bounding Box。
+【絕對緊貼規則 - CRITICAL】
+Bounding Box 必須絕對緊貼文字的邊緣！寧願框得小一點，也絕對不允許將旁邊的插圖、線條或書脊納入框內。
 
 【強制排除規則 - CRITICAL】
 [IGNORE ALL illustrations, drawings, and non-text graphical elements. ONLY extract text blocks.]
-嚴格排除所有插畫、背景圖案、藤蔓、草地、邊框等非文字元素。如果你看到的是插圖，絕對不可以框選！
+嚴格排除所有插畫、背景圖案、動物毛髮、藤蔓、草地、邊框等非文字圖形。如果你看到的是圖畫，絕對不可以框選！
 
 請只輸出 JSON，不要有任何 Markdown 標記，不要有 ```json。
 ''';
@@ -663,11 +650,12 @@ class GeminiService {
       '【執行規則】\n'
       '1. 【只】辨識主要正文與標點符號。\n'
       '2. 【只】對標題加上標籤：{title}標題內容{title}。\n'
-      '3. 【只】輸出肉眼可見的字符，嚴禁腦補、修復、翻譯或總結。\n\n'
+      '3. 【只】輸出肉眼清晰可見的真實文字，嚴禁腦補、修復、翻譯或總結。\n\n'
       '【強制忽略（直接視為空白）】\n'
       '* 所有發音輔助標記（如中文注音/拼音、英文音標/上標、阿拉伯文 Harakat/動符/變音符號）。\n'
-      '* 所有非文字元素（插圖、花紋、頁碼、框線）。\n'
-      '若畫面中沒有任何有效文字（例如純插圖、純草地），請直接輸出 [NO_TEXT]';
+      '* 所有非文字元素（插圖、動物毛髮、花紋、頁碼、框線）。\n'
+      '【CRITICAL 防幻覺指令】\n'
+      '如果你收到的圖片主要是插畫、圖形、物體表面，且沒有清晰完整的文字，請立刻輸出 [NO_TEXT]。絕對禁止將圖形紋理或雜訊解讀為文字！';
 
     final controller = StreamController<Map<String, dynamic>>();
 
