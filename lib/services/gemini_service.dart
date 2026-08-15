@@ -73,11 +73,12 @@ List<String> _isolatePhase25(Map<String, dynamic> args) {
      
      int boxWidth = xmax - xmin;
      int boxHeight = ymax - ymin;
-     int padX = (boxWidth * 0.15).toInt();
-     int padY = (boxHeight * 0.15).toInt();
+     // 將原本 15% 的寬容度調降為 10%，避免擴張過大吃進插圖
+     int padX = (boxWidth * 0.10).toInt();
+     int padY = (boxHeight * 0.10).toInt();
      
-     // 確保 Padding 有絕對的最低安全值 (例如 4000 解析度下的 2% 為 80px)，避免切破字
-     int minPad = (math.max(rotOrigW, rotOrigH) * 0.02).toInt();
+     // 最低安全值從 2% (80px) 降至 1% (40px)，防止過度擴張
+     int minPad = (math.max(rotOrigW, rotOrigH) * 0.01).toInt();
      padX = math.max(padX, minPad);
      padY = math.max(padY, minPad);
      
@@ -437,10 +438,11 @@ class GeminiService {
     onLog?.call('🔄 [Phase 1] Pre-Rotation: 偵測圖片旋轉角度...');
     
     final phase1Instruction = 
-      'Analyze this image of a book page. The page might be skewed or rotated. '
-      'Find the main text area and output the coordinates of its 4 corners to help determine rotation. '
-      'Output a JSON exactly like this: {"top_left": [x, y], "top_right": [x, y], "bottom_right": [x, y], "bottom_left": [x, y]}. '
-      'Coordinates should be normalized integers 0-1000.';
+      'Analyze this image of a book page. The image might be taken sideways and slightly skewed. '
+      '1. Which direction does the top ("head") of the characters point in this photo? (up, down, left, right)\n'
+      '2. What is the fine skew angle of the text lines in degrees? (0-45)\n'
+      '3. Is this fine skew "clockwise" or "counter-clockwise" relative to its main direction?\n'
+      'Output JSON exactly like this: {"text_top_points_to": "right", "skew_degrees": 7, "skew_direction": "counter-clockwise"}';
 
     int rotation = 0;
     try {
@@ -465,19 +467,28 @@ class GeminiService {
       final text = p1Response.data['candidates'][0]['content']['parts'][0]['text'] as String;
       final layoutJson = jsonDecode(text);
       
-      List<dynamic> tl = layoutJson['top_left'] ?? [0, 0];
-      List<dynamic> tr = layoutJson['top_right'] ?? [1000, 0];
-      
-      double dx = (tr[0] - tl[0]).toDouble();
-      double dy = (tr[1] - tl[1]).toDouble();
-      
-      if (dx != 0 || dy != 0) {
-        double angleRad = math.atan2(dy, dx);
-        rotation = (angleRad * 180 / math.pi).round();
-        // 修正負角度或奇怪的角度，將其正規化至 0-359
-        rotation = (rotation + 360) % 360;
-        onLog?.call('✅ 由角落座標計算出旋轉角度: $rotation 度');
+      int baseRotation = 0;
+      switch (layoutJson['text_top_points_to']) {
+        case 'right': baseRotation = 270; break;
+        case 'left': baseRotation = 90; break;
+        case 'down': baseRotation = 180; break;
+        case 'up':
+        default: baseRotation = 0; break;
       }
+      
+      int skew = (layoutJson['skew_degrees'] as num?)?.toInt() ?? 0;
+      String dir = layoutJson['skew_direction']?.toString().toLowerCase() ?? '';
+      
+      if (dir == 'clockwise') {
+        rotation = baseRotation + skew;
+      } else if (dir == 'counter-clockwise') {
+        rotation = baseRotation - skew;
+      } else {
+        rotation = baseRotation;
+      }
+      
+      rotation = (rotation + 360) % 360;
+      onLog?.call('✅ 解析主方向 ${layoutJson['text_top_points_to']} 加微調 ($skew $dir) -> 最終旋轉 $rotation 度');
     } catch (e) {
       onLog?.call('⚠️ [Phase 1] 測量角度失敗，預設不旋轉: $e');
     }
