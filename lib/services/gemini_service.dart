@@ -78,14 +78,9 @@ List<String> _isolatePhase25(Map<String, dynamic> args) {
      
      int boxWidth = xmax - xmin;
      int boxHeight = ymax - ymin;
-     // 恢復 15% 的寬容度，吸收 Flash-Lite 的座標點擊誤差
-     int padX = (boxWidth * 0.15).toInt();
-     int padY = (boxHeight * 0.15).toInt();
-     
-     // 恢復最低安全值 2% (例如 4000 解析度下的 80px)，徹底防止切破邊緣文字
-     int minPad = (math.max(rotOrigW, rotOrigH) * 0.02).toInt();
-     padX = math.max(padX, minPad);
-     padY = math.max(padY, minPad);
+     // 修復 Padding 災難：嚴格遵守 PRD 定義的緊湊邊界，避免切破隔壁行
+     int padX = 15;
+     int padY = 15;
      
      ymin = (ymin - padY).clamp(0, rotOrigH - 1);
      xmin = (xmin - padX).clamp(0, rotOrigW - 1);
@@ -446,10 +441,6 @@ class GeminiService {
 
     onLog?.call('🔄 [Phase 1.5] 大方讀入整圖並生成 Proxy Image (旋轉 $rotation 度)...');
     
-    // 依據長官指示：現代手機 6GB RAM 完全扛得住 4K 解碼，直接用 Isolate 原生處理
-    // WYSIWYG 座標映射原則：我們在這裡生成一張 1920px 且已經轉正的 Proxy Image 送給 Gemini。
-    // 但為了「保留原始最高像素」給後續 OCR 二值化處理，我們回傳的是「轉正後的原始寬高 (origW, origH)」。
-    // 這樣 0~1000 的座標就能完美等比例放大回 4K 原圖，既不會錯位，也不會損失解析度。
     final Map<String, dynamic> proxyData = await Isolate.run(_createTask({
       'imagePath': imagePath,
       'rotation': rotation,
@@ -468,24 +459,43 @@ class GeminiService {
 
     onLog?.call('🔄 [Phase 2] OCR Layout: 取得精細的段落資訊...');
     
-    final String phase2InstructionText = '''
-Analyze the provided document image. This is a children's book with VERTICAL Chinese text.
-Characters are read from top to bottom, and columns are arranged from right to left.
+    final String phase2InstructionText = '''你是一個專業的排版分析專家。
+請分析這張圖片，並以 JSON 格式輸出：
+{
+  "layout_analysis": {
+    "binding_direction": "rtl" // 直排為 rtl，橫排為 ltr
+  },
+  "model_max_x": 1000,
+  "model_max_y": 1000,
+  "model_min_x": 0,
+  "model_min_y": 0,
+  "right_page": [
+    {
+      "box": [ymin, xmin, ymax, xmax], // 該區塊的範圍 (0-1000)
+      "block_sequence": 1 // 閱讀順序 (1開始)
+    }
+  ],
+  "left_page": [
+    {
+      "box": [ymin, xmin, ymax, xmax],
+      "block_sequence": 1
+    }
+  ]
+}
 
-Your task is to detect FULL, COHERENT PARAGRAPHS and provide their bounding boxes.
-- CRITICAL: DO NOT merge the entire page into one gigantic paragraph! 
-- Segment the text naturally: A paragraph is a small group of text lines that logically belong together. If there is a noticeable horizontal gap between columns, or a natural break in the dialogue/story, separate them into DIFFERENT paragraphs.
-- Treat short, isolated text elements (like onomatopoeia, e.g., "嗡嗡嗡......" or short dialogues) as their OWN distinct paragraphs. They MUST NOT be ignored, lost, or merged randomly into other unrelated paragraphs.
-- It is acceptable if the paragraph bounding box slightly overlaps with background illustrations, as long as it fully captures the text.
-- Preserve the natural reading order (Right to Left for vertical text).
+【強制排除規則 - IGNORE ALL illustrations, drawings, and non-text graphical elements. ONLY extract text blocks.】
+嚴格排除所有插畫、背景圖案、藤蔓、草地、邊框等非文字元素。如果你看到的是插圖，絕對不可以框選！
 
-Return a JSON list where each item represents ONE PARAGRAPH.
-For each paragraph, extract its text content and its bounding box in [ymin, xmin, ymax, xmax] format.
-The coordinates MUST be normalized to a 0-1000 scale.
-''';
+【物理書脊錨點 (Spine Anchor)】
+這是一張跨頁圖片，中間有一條垂直的書脊（Spine）。請你先將畫面嚴格切割為左右兩半。
+對於直排書：
+1. 請將書脊右邊的所有文字框放入 `right_page` 陣列（這會先被閱讀）。
+2. 請將書脊左邊的所有文字框放入 `left_page` 陣列（這會後被閱讀）。
+
+請只輸出 JSON，不要有任何 Markdown 標記，不要有 ```json。''';
 
     List<List<int>> modelTextBoxes = [];
-    String bindingDirection = 'rtl'; // 童書預設直排 rtl
+    String bindingDirection = 'rtl'; 
 
     try {
       final p2Response = await _executeWithFallback(
@@ -504,46 +514,49 @@ The coordinates MUST be normalized to a 0-1000 scale.
           ],
           "generationConfig": {
             "temperature": 0.0, 
-            "responseMimeType": "application/json",
-            "responseSchema": {
-              "type": "ARRAY",
-              "items": {
-                "type": "OBJECT",
-                "properties": {
-                  "text": {"type": "STRING"},
-                  "box_2d": {
-                    "type": "ARRAY",
-                    "items": {"type": "INTEGER"}
-                  }
-                },
-                "required": ["text", "box_2d"]
-              }
-            }
+            "responseMimeType": "application/json"
           }
         },
         onLog: onLog,
       );
       
       final text = p2Response.data['candidates'][0]['content']['parts'][0]['text'] as String;
-      List<dynamic> paragraphData = jsonDecode(text);
+      Map<String, dynamic> layoutJson = jsonDecode(text);
       
-      List<Map<String, dynamic>> validParagraphs = [];
-      for (var p in paragraphData) {
-        if (p['box_2d'] != null && p['box_2d'].length == 4) {
-           List<int> b = List<int>.from(p['box_2d']);
-           validParagraphs.add({
-             'text': p['text'],
-             'box': b,
-             'xmax': b[3] // 用於右至左排序
-           });
+      bindingDirection = layoutJson['layout_analysis']?['binding_direction']?.toString().toLowerCase() ?? 'rtl';
+      
+      // Deterministic Sorting: 由 Dart 重新掌控排序權
+      void processPage(List<dynamic> pageBlocks) {
+        var validBlocks = pageBlocks.where((b) => b['box'] != null && b['box'].length == 4).toList();
+        
+        if (bindingDirection == 'rtl') {
+          validBlocks.sort((a, b) {
+            int xmaxA = a['box'][3];
+            int xmaxB = b['box'][3];
+            return xmaxB.compareTo(xmaxA); // 降冪：越右邊 (數值越大) 越前面
+          });
+        } else {
+          validBlocks.sort((a, b) {
+            int yminA = a['box'][0];
+            int yminB = b['box'][0];
+            return yminA.compareTo(yminB);
+          });
+        }
+        
+        for (var tb in validBlocks) {
+          modelTextBoxes.add(List<int>.from(tb['box']));
         }
       }
       
-      // Deterministic Sorting: 依據 X 座標將段落由右至左排序 (rtl)
-      validParagraphs.sort((a, b) => (b['xmax'] as int).compareTo(a['xmax'] as int));
+      List<dynamic> rightPage = layoutJson['right_page'] ?? [];
+      List<dynamic> leftPage = layoutJson['left_page'] ?? [];
       
-      for (var p in validParagraphs) {
-         modelTextBoxes.add(p['box'] as List<int>);
+      if (bindingDirection == 'rtl') {
+        processPage(rightPage);
+        processPage(leftPage);
+      } else {
+        processPage(leftPage);
+        processPage(rightPage);
       }
     } catch (e) {
       onLog?.call('⚠️ [Phase 2] Layout 失敗: $e');
