@@ -64,6 +64,11 @@ List<String> _isolatePhase25(Map<String, dynamic> args) {
   var decoded = img.decodeImage(bytes);
   if (decoded == null) return [];
   
+  // 【關鍵 Bug 修復】將原始圖片旋轉為正向，才能與轉正後的座標對齊！
+  if (rotation != 0) {
+    decoded = img.copyRotate(decoded, angle: rotation);
+  }
+  
   List<String> chunks = [];
   for (var box in modelTextBoxes) {
      int ymin = ((box[0] / 1000.0) * rotOrigH).toInt();
@@ -93,10 +98,7 @@ List<String> _isolatePhase25(Map<String, dynamic> args) {
      
      var cropped = img.copyCrop(decoded, x: xmin, y: ymin, width: cropW, height: cropH);
      
-     if (rotation != 0) {
-       cropped = img.copyRotate(cropped, angle: rotation);
-     }
-     
+     // (已在迴圈外先行旋轉過 decoded 大圖，所以這裡不需要再轉了)
      var grayImage = img.grayscale(cropped);
      int cropWidth = grayImage.width;
      int cropHeight = grayImage.height;
@@ -438,11 +440,21 @@ class GeminiService {
     onLog?.call('🔄 [Phase 1] Pre-Rotation: 偵測圖片旋轉角度...');
     
     final phase1Instruction = 
-      'Analyze this book page.\n'
-      'Output a JSON with exactly two keys:\n'
-      '1. "major_rotation": The main clockwise rotation needed to make the text perfectly upright. Choose ONLY from [0, 90, 180, 270].\n'
-      '2. "fine_skew": The additional fine rotation needed (Integer from -45 to 45). Positive means clockwise, negative means counter-clockwise.\n'
-      'Example schema: {"major_rotation": 0, "fine_skew": 0}';
+      '你是一個專業的排版分析與圖片預處理引擎。\n'
+      '我有一張拍攝了實體書籍的相片，請分析相片中「文字字體的實際朝向」。\n'
+      '請找出畫面中多數文字的「頭部」（也就是字體的正上方）指向哪裡。\n'
+      '如果文字頭部指向左邊，代表這張照片向逆時針倒了90度，你需要順時針轉90度。\n'
+      '如果文字頭部指向下面，代表這張照片倒反了，你需要順時針轉180度。\n'
+      '如果文字頭部指向右邊，代表這張照片向順時針倒了90度，你需要順時針轉270度。\n'
+      '如果文字頭部指向上方（正常閱讀方向），則旋轉0度。\n\n'
+      '請告訴我為了讓文字轉為正向（文字頭部朝上），需要將這張相片「順時針」旋轉多少度。\n\n'
+      '請輸出 JSON 格式：\n'
+      '{\n'
+      '  "major_rotation": 0, // 大方向旋轉：只能是 0, 90, 180, 或 270。\n'
+      '  "fine_skew": 0 // 微調傾斜：-45 到 45 度（正值代表順時針，負值代表逆時針）。\n'
+      '}\n\n'
+      '請完全依據畫面中「單個文字的頭部方向」來判斷，不要管段落是橫排還是直排。\n'
+      '請只輸出 JSON，不要有任何 Markdown 標記，不要有 ```json。';
 
     int rotation = 0;
     try {
