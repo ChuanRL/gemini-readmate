@@ -512,47 +512,20 @@ class GeminiService {
       return;
     }
 
-    onLog?.call('🔄 [Phase 2] OCR Layout: 精準分析排版與框選...');
-    // --- 這裡會送出 phase2Instruction --- 
-    Map<String, dynamic> layoutJson = {};
+    onLog?.call('🔄 [Phase 2] OCR Layout: 取得精細的垂直行資訊...');
     
-    // 修正 undefined variable phase2Instruction
     final String phase2InstructionText = '''
-你是一個專業的繁體中文與注音排版分析專家。
-請分析這張圖片，並以 JSON 格式輸出：
-{
-  "layout_analysis": {
-    "binding_direction": "rtl" // 直排為 rtl，橫排為 ltr
-  },
-  "right_page": [
-    {
-      "type": "paragraph", // 請尋找「完整的段落」，而不是單獨的文字行或單獨的文字框
-      "preview_text": "小明", // 摘錄前兩個字以證明是文字
-      "box": [ymin, xmin, ymax, xmax] // 整個段落的完整 Bounding Box (0-1000)
-    }
-  ],
-  "left_page": [
-    {
-      "type": "paragraph",
-      "preview_text": "走著",
-      "box": [ymin, xmin, ymax, xmax]
-    }
-  ]
-}
-
-【物理書脊錨點 (Spine Anchor)】
-這是一張跨頁圖片，中間有一條垂直的書脊（Spine）。請在視覺上切分畫面，將書脊右邊的段落放入 `right_page`，左邊放入 `left_page`。
-
-【強制排版規則 - CRITICAL】
-請將畫面上具有視覺關聯的文字群組框選起來。它可以是一個「多行的段落」，也可以是「單獨的一句話」，或者是「獨立的標題」。請依據文字的間距自然劃分。
-【保字絕對完整規則 - CRITICAL】
-Bounding Box 必須完整包覆該區塊內的所有文字！絕對不可以切斷、腰斬任何文字的邊緣！文字完整度是最高優先級。
-
-【排除圖形規則】
-在確保不切破文字的前提下，盡可能不要將旁邊的插畫、動物毛髮、藤蔓、草地、邊框等非文字圖形劃入框內。但若文字與插圖過於接近，以保全文字完整為主。
-
-請只輸出 JSON，不要有任何 Markdown 標記，不要有 ```json。
+Analyze the provided document image. This is a children's book with VERTICAL Chinese text.
+Characters are read from top to bottom, and columns are arranged from right to left.
+Detect EVERY SINGLE VERTICAL LINE of text and provide its bounding box.
+Return a JSON list where each item represents ONE VERTICAL TEXT LINE.
+DO NOT group multiple lines into paragraphs. Output exactly ONE box per vertical line.
+For each line, extract its text content and its bounding box in [ymin, xmin, ymax, xmax] format.
+The coordinates should be normalized to a 0-1000 scale.
 ''';
+
+    List<List<int>> modelTextBoxes = [];
+    String bindingDirection = 'rtl'; // 童書預設直排 rtl
 
     try {
       final p2Response = await _executeWithFallback(
@@ -569,76 +542,110 @@ Bounding Box 必須完整包覆該區塊內的所有文字！絕對不可以切�
               ]
             }
           ],
-          "generationConfig": {"temperature": 0.0, "responseMimeType": "application/json"}
+          "generationConfig": {
+            "temperature": 0.0, 
+            "responseMimeType": "application/json",
+            "responseSchema": {
+              "type": "ARRAY",
+              "items": {
+                "type": "OBJECT",
+                "properties": {
+                  "text": {"type": "STRING"},
+                  "box_2d": {
+                    "type": "ARRAY",
+                    "items": {"type": "INTEGER"}
+                  }
+                },
+                "required": ["text", "box_2d"]
+              }
+            }
+          }
         },
         onLog: onLog,
       );
+      
       final text = p2Response.data['candidates'][0]['content']['parts'][0]['text'] as String;
-      layoutJson = jsonDecode(text);
+      List<dynamic> lineLevelData = jsonDecode(text);
+      
+      List<Map<String, dynamic>> validLines = [];
+      for (var l in lineLevelData) {
+        if (l['box_2d'] != null && l['box_2d'].length == 4) {
+           List<int> b = List<int>.from(l['box_2d']);
+           int ymin = ((b[0] / 1000.0) * rotOrigH).toInt();
+           int xmin = ((b[1] / 1000.0) * rotOrigW).toInt();
+           int ymax = ((b[2] / 1000.0) * rotOrigH).toInt();
+           int xmax = ((b[3] / 1000.0) * rotOrigW).toInt();
+           validLines.add({
+             'xmin': xmin, 'ymin': ymin, 'xmax': xmax, 'ymax': ymax
+           });
+        }
+      }
+      
+      // Deterministic Grouping: 依據 X 座標將垂直行合併為段落
+      validLines.sort((a, b) => (b['xmax'] as int).compareTo(a['xmax'] as int));
+      
+      List<List<Map<String, dynamic>>> paragraphs = [];
+      List<Map<String, dynamic>> currentParagraph = [];
+      
+      for (var line in validLines) {
+         if (currentParagraph.isEmpty) {
+            currentParagraph.add(line);
+            continue;
+         }
+         var lastLine = currentParagraph.last;
+         int xGap = (lastLine['xmin'] as int) - (line['xmax'] as int);
+         
+         double yCenterLast = ((lastLine['ymin'] as int) + (lastLine['ymax'] as int)) / 2.0;
+         double yCenterCurr = ((line['ymin'] as int) + (line['ymax'] as int)) / 2.0;
+         double yDistance = (yCenterLast - yCenterCurr).abs();
+         
+         int maxHLast = (lastLine['ymax'] as int) - (lastLine['ymin'] as int);
+         int maxHCurr = (line['ymax'] as int) - (line['ymin'] as int);
+         double maxYDistance = (maxHLast > maxHCurr ? maxHLast : maxHCurr) * 0.7;
+         
+         double avgLineWidth = (((lastLine['xmax'] as int) - (lastLine['xmin'] as int)) + 
+                                ((line['xmax'] as int) - (line['xmin'] as int))) / 2.0;
+         double maxGap = avgLineWidth * 3.5;
+         if (rotOrigW * 0.05 > maxGap) {
+            maxGap = rotOrigW * 0.05;
+         }
+         
+         // 如果水平間距不大，且垂直對齊，則屬於同一段落
+         if (xGap < maxGap && xGap > -maxGap && yDistance < maxYDistance) {
+             currentParagraph.add(line);
+         } else {
+             paragraphs.add(currentParagraph);
+             currentParagraph = [line];
+         }
+      }
+      if (currentParagraph.isNotEmpty) {
+         paragraphs.add(currentParagraph);
+      }
+      
+      for (var p in paragraphs) {
+         int xmin = p.map((l) => l['xmin'] as int).reduce((a, b) => a < b ? a : b);
+         int ymin = p.map((l) => l['ymin'] as int).reduce((a, b) => a < b ? a : b);
+         int xmax = p.map((l) => l['xmax'] as int).reduce((a, b) => a > b ? a : b);
+         int ymax = p.map((l) => l['ymax'] as int).reduce((a, b) => a > b ? a : b);
+         
+         // 轉回 0-1000 給 Phase 2.5 使用
+         int b0 = (ymin * 1000.0 / rotOrigH).toInt();
+         int b1 = (xmin * 1000.0 / rotOrigW).toInt();
+         int b2 = (ymax * 1000.0 / rotOrigH).toInt();
+         int b3 = (xmax * 1000.0 / rotOrigW).toInt();
+         
+         modelTextBoxes.add([b0, b1, b2, b3]);
+      }
     } catch (e) {
       onLog?.call('⚠️ [Phase 2] Layout 失敗: $e');
       yield {'isBook': false, 'text': ''};
       return;
     }
 
-    String bindingDirection = layoutJson['layout_analysis']?['binding_direction']?.toString().toLowerCase() ?? 'ltr';
-
-    List<dynamic> rightPageRaw = layoutJson['right_page'] ?? [];
-    List<dynamic> leftPageRaw = layoutJson['left_page'] ?? [];
-    
-    // 過濾掉非文字或沒有 box 的區塊
-    bool isValidBlock(dynamic b) {
-      if (b['box'] == null || b['box'].length != 4) return false;
-      if (b['type'] != null && b['type'] != 'paragraph') return false;
-      String preview = b['preview_text']?.toString() ?? '';
-      if (preview.trim().isEmpty) return false;
-      return true;
-    }
-
-    List<dynamic> rightPage = rightPageRaw.where(isValidBlock).toList();
-    List<dynamic> leftPage = leftPageRaw.where(isValidBlock).toList();
-
-    List<List<int>> modelTextBoxes = [];
-    
-    // Deterministic Sorting: 由 Dart 重新掌控排序權
-    void processPage(List<dynamic> pageBlocks) {
-      if (bindingDirection == 'rtl') {
-        pageBlocks.sort((a, b) {
-          int xmaxA = a['box'][3];
-          int xmaxB = b['box'][3];
-          return xmaxB.compareTo(xmaxA); // 降冪：越右邊越前面
-        });
-      } else {
-        pageBlocks.sort((a, b) {
-          int yminA = a['box'][0];
-          int yminB = b['box'][0];
-          return yminA.compareTo(yminB); // 升冪：越上面越前面
-        });
-      }
-      for (var tb in pageBlocks) {
-        modelTextBoxes.add(List<int>.from(tb['box']));
-      }
-    }
-    
-    // 直排書先讀右頁，橫排書先讀左頁
-    if (bindingDirection == 'rtl') {
-      processPage(rightPage);
-      processPage(leftPage);
-    } else {
-      processPage(leftPage);
-      processPage(rightPage);
-    }
-
     if (modelTextBoxes.isEmpty) {
         onLog?.call('⚠️ 尋標完全失敗，保留全圖');
         modelTextBoxes.add([0, 0, 1000, 1000]);
     } else {
-        // 依照排版方向進行「最終排序」，確保朗讀順序正確
-        if (bindingDirection == 'rtl') {
-          modelTextBoxes.sort((a, b) => b[3].compareTo(a[3]));
-        } else {
-          modelTextBoxes.sort((a, b) => a[0].compareTo(b[0]));
-        }
         onLog?.call('🔄 最終段落數: ${modelTextBoxes.length}');
     }
 
