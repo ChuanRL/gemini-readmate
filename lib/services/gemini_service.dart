@@ -64,18 +64,7 @@ List<String> _isolatePhase25(Map<String, dynamic> args) {
   var decoded = img.decodeImage(bytes);
   if (decoded == null) return [];
   
-  // 【關鍵 Bug 修復】將原始圖片旋轉為正向，才能與轉正後的座標對齊！
-  if (rotation != 0) {
-    decoded = img.copyRotate(decoded, angle: rotation);
-  }
-  
-  // 計算虛擬轉正後的 4K 解析度 (Rotated Orig)
-  int rotOrigW = origW;
-  int rotOrigH = origH;
-  if (rotation == 90 || rotation == 270) {
-     rotOrigW = origH;
-     rotOrigH = origW;
-  }
+  // 為了效能與座標精準度，我們不在此旋轉整張 4K 巨圖，而是在裁切後再旋轉小區塊。
   
   // 定義預設的 modelMaxX 等變數 (如果找不到，就使用 1000)
   int modelMaxX = 1000;
@@ -614,16 +603,7 @@ class GeminiService {
         }
       }
       
-      List<dynamic> rightPage = layoutJson['right_page'] ?? [];
-      List<dynamic> leftPage = layoutJson['left_page'] ?? [];
-      
-      if (bindingDirection == 'rtl') {
-        processPage(rightPage);
-        processPage(leftPage);
-      } else {
-        processPage(leftPage);
-        processPage(rightPage);
-      }
+
     } catch (e) {
       onLog?.call('⚠️ [Phase 2] Layout 失敗: $e');
       yield {'isBook': false, 'text': ''};
