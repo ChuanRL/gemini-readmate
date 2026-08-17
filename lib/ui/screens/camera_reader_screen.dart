@@ -373,7 +373,7 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
          continue;
       }
       
-      final RegExp regex = RegExp(r'([^。.?？\n]+[。.?？\n]*)');
+      final RegExp regex = RegExp(r'([^。.?？\n．｡]+[。.?？\n．｡]*)');
       final matches = regex.allMatches(text);
       for (var m in matches) {
         String s = m.group(0)?.trim() ?? '';
