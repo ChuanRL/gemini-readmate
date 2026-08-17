@@ -88,9 +88,9 @@ List<String> _isolatePhase25(Map<String, dynamic> args) {
      int ymaxRot = ((box[2] - modelMinY) * scaleY).toInt();
      int xmaxRot = ((box[3] - modelMinX) * scaleX).toInt();
      
-     // 增加寬鬆的 Padding (約 4% 寬高)，確保不會切到邊緣
-     int padY = (rotOrigH * 0.04).toInt();
-     int padX = (rotOrigW * 0.04).toInt();
+     // 增加超寬鬆的 Padding (約 10% 寬高)，確保極端傾斜 (例如20度) 時絕對不會切到邊緣文字
+     int padY = (rotOrigH * 0.10).toInt();
+     int padX = (rotOrigW * 0.10).toInt();
      
      yminRot = (yminRot - padY).clamp(0, rotOrigH);
      xminRot = (xminRot - padX).clamp(0, rotOrigW);
@@ -401,11 +401,11 @@ class GeminiService {
       '你是一個專業的排版分析與圖片預處理引擎。\n'
       '我有一張拍攝了實體書籍的相片，請分析相片中「文字字體的實際朝向」與「傾斜度」。\n\n'
       '1. 判斷文字的頭部方向：請找出畫面中多數文字的「頭部」（也就是字體的正上方）指向圖片的哪一個方向（up, down, left, right）。\n'
-      '2. 判斷微調傾斜：假設已經把文字轉正，請判斷文字整體是否還有微小的傾斜？如果順時針傾斜，填正數（例如 3）；如果逆時針傾斜，填負數（例如 -2）。若幾乎沒有傾斜，請填 0。\n\n'
+      '2. 判斷微調傾斜：假設已經把文字轉正，請判斷文字整體是否還有明顯的傾斜？如果順時針傾斜，填正數（例如 5, 15, 25）；如果逆時針傾斜，填負數（例如 -10, -20）。請務必大膽給出你的估算度數，不要總是填 0！\n\n'
       '請只輸出 JSON 格式，不要包含任何 Markdown 標記，不要有 ```json。\n'
       '{\n'
       '  "text_top_direction": "right", // 只能是 "up", "down", "left", 或 "right"\n'
-      '  "fine_skew": 2 // 微調角度，例如 -5 到 5\n'
+      '  "fine_skew": 15 // 微調角度，大膽估算，例如 -30 到 30\n'
       '}';
 
     int rotation = 0;
@@ -477,6 +477,7 @@ class GeminiService {
 1. 尋找文字聚落：請觀察頁面的排版結構。如果一頁中的文字被「明顯的空白溝槽 (Gutter)」、「分隔線」或「大型插圖」切分成上半部與下半部（或左右兩欄），請將它們視為【不同的文字聚落】。
 2. 寬鬆包絡 (Loose Bounding Box)：請為每一個「聚落」畫一個邊界框。框可以拉得寬鬆一點，包含到一些邊緣的插圖、留白或背景圖案都沒關係。最重要的是【絕對不要切到任何邊緣文字】。如果文字有些微歪斜，請毫不猶豫地把框拉大以確保完整包覆。
 3. 邏輯獨立：請不要把被大插圖隔開的兩段文字硬包在同一個框裡，請將它們分為兩個 text_clusters。
+4. 完整性優先：如果一整頁（或半頁）主要是連續的純文字，即使段落之間有小換行或小空隙，也【必須】把它全部包在【一個】巨大的 text_cluster 中。絕對不要把連貫的上下文切碎！
 
 【輸出格式要求】
 請回傳 JSON 陣列，座標範圍為 0 到 1000（代表相對於圖片寬高的千分比）。
