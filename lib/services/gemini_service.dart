@@ -88,9 +88,9 @@ List<String> _isolatePhase25(Map<String, dynamic> args) {
      int ymaxRot = ((box[2] - modelMinY) * scaleY).toInt();
      int xmaxRot = ((box[3] - modelMinX) * scaleX).toInt();
      
-     // 增加超寬鬆的 Padding (約 10% 寬高)，確保極端傾斜 (例如20度) 時絕對不會切到邊緣文字
-     int padY = (rotOrigH * 0.10).toInt();
-     int padX = (rotOrigW * 0.10).toInt();
+     // 增加寬鬆的 Padding (約 4% 寬高)，確保不會切到邊緣
+     int padY = (rotOrigH * 0.04).toInt();
+     int padX = (rotOrigW * 0.04).toInt();
      
      yminRot = (yminRot - padY).clamp(0, rotOrigH);
      xminRot = (xminRot - padX).clamp(0, rotOrigW);
@@ -398,15 +398,11 @@ class GeminiService {
     onLog?.call('🔄 [Phase 1] Pre-Rotation: 偵測圖片旋轉角度...');
     
     final phase1Instruction = 
-      '你是一個專業的排版分析與圖片預處理引擎。\n'
-      '我有一張拍攝了實體書籍的相片，請分析相片中「文字字體的實際朝向」與「傾斜度」。\n\n'
-      '1. 判斷文字的頭部方向：請找出畫面中多數文字的「頭部」（也就是字體的正上方）指向圖片的哪一個方向（up, down, left, right）。\n'
-      '2. 判斷微調傾斜：假設已經把文字轉正，請判斷文字整體是否還有明顯的傾斜？如果順時針傾斜，填正數（例如 5, 15, 25）；如果逆時針傾斜，填負數（例如 -10, -20）。請務必大膽給出你的估算度數，不要總是填 0！\n\n'
-      '請只輸出 JSON 格式，不要包含任何 Markdown 標記，不要有 ```json。\n'
-      '{\n'
-      '  "text_top_direction": "right", // 只能是 "up", "down", "left", 或 "right"\n'
-      '  "fine_skew": 15 // 微調角度，大膽估算，例如 -30 到 30\n'
-      '}';
+      'Analyze this image of a book page. The image might be taken sideways and slightly skewed. '
+      '1. Which direction does the top ("head") of the characters point in this photo? (up, down, left, right)\n'
+      '2. What is the fine skew angle of the text lines in degrees? (0-45)\n'
+      '3. Is this fine skew "clockwise" or "counter-clockwise" relative to its main direction?\n'
+      'Output JSON exactly like this: {"text_top_points_to": "right", "skew_degrees": 7, "skew_direction": "counter-clockwise"}';
 
     int rotation = 0;
     try {
@@ -431,22 +427,28 @@ class GeminiService {
       final text = p1Response.data['candidates'][0]['content']['parts'][0]['text'] as String;
       final layoutJson = jsonDecode(text);
       
-      String direction = layoutJson['text_top_direction']?.toString().toLowerCase() ?? 'up';
-      int fineSkew = (layoutJson['fine_skew'] as num?)?.toInt() ?? 0;
-      
-      int majorRotation = 0;
-      if (direction == 'right') {
-        majorRotation = 270; // 逆時針 90 度
-      } else if (direction == 'left') {
-        majorRotation = 90; // 順時針 90 度
-      } else if (direction == 'down') {
-        majorRotation = 180;
+      int baseRotation = 0;
+      switch (layoutJson['text_top_points_to']?.toString().toLowerCase()) {
+        case 'right': baseRotation = 270; break;
+        case 'left': baseRotation = 90; break;
+        case 'down': baseRotation = 180; break;
+        case 'up':
+        default: baseRotation = 0; break;
       }
       
-      rotation = majorRotation + fineSkew;
-      rotation = (rotation + 360) % 360;
+      int skew = (layoutJson['skew_degrees'] as num?)?.toInt() ?? 0;
+      String dir = layoutJson['skew_direction']?.toString().toLowerCase() ?? '';
       
-      onLog?.call('✅ 解析方向: $direction (轉$majorRotation度) 加微調 $fineSkew -> 最終旋轉 $rotation 度');
+      if (dir == 'clockwise') {
+        rotation = baseRotation + skew;
+      } else if (dir == 'counter-clockwise') {
+        rotation = baseRotation - skew;
+      } else {
+        rotation = baseRotation;
+      }
+      
+      rotation = (rotation + 360) % 360;
+      onLog?.call('✅ 解析主方向 ${layoutJson['text_top_points_to']} 加微調 ($skew $dir) -> 最終旋轉 $rotation 度');
     } catch (e) {
       onLog?.call('⚠️ [Phase 1] 測量角度失敗，預設不旋轉: $e');
     }
@@ -477,7 +479,7 @@ class GeminiService {
 1. 尋找文字聚落：請觀察頁面的排版結構。如果一頁中的文字被「明顯的空白溝槽 (Gutter)」、「分隔線」或「大型插圖」切分成上半部與下半部（或左右兩欄），請將它們視為【不同的文字聚落】。
 2. 寬鬆包絡 (Loose Bounding Box)：請為每一個「聚落」畫一個邊界框。框可以拉得寬鬆一點，包含到一些邊緣的插圖、留白或背景圖案都沒關係。最重要的是【絕對不要切到任何邊緣文字】。如果文字有些微歪斜，請毫不猶豫地把框拉大以確保完整包覆。
 3. 邏輯獨立：請不要把被大插圖隔開的兩段文字硬包在同一個框裡，請將它們分為兩個 text_clusters。
-4. 完整性優先：如果一整頁（或半頁）主要是連續的純文字，即使段落之間有小換行或小空隙，也【必須】把它全部包在【一個】巨大的 text_cluster 中。絕對不要把連貫的上下文切碎！
+4. 窮盡擷取 (Exhaustive Coverage)：請確保頁面上【所有】肉眼可見的主要文字都被某一個 text_cluster 包覆。絕對不可以漏掉任何一段文字！如果文字有前後半段，請把它們分別包覆，不可只抓一半。
 
 【輸出格式要求】
 請回傳 JSON 陣列，座標範圍為 0 到 1000（代表相對於圖片寬高的千分比）。
