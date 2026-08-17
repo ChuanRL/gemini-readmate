@@ -59,7 +59,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           const SizedBox(height: 8),
           const Text(
             '您可以在此加入客製化指令，例如：中文以台灣說話方式朗讀，'
-            '英語則以英格蘭口音，語速為0.9。',
+            '英語則以英格蘭口音，語速為0.9。請用生動活潑、說故事的語氣朗讀。',
             style: TextStyle(color: Colors.black54),
           ),
           const SizedBox(height: 8),

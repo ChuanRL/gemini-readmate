@@ -13,7 +13,7 @@ class StorageService {
   static const _keyBaseUrl = 'base_url';
 
   static const defaultPrompt =
-      '中文以台灣說話方式朗讀，英語則以英格蘭口音，語速為0.9';
+      '中文以台灣說話方式朗讀，英語則以英格蘭口音，語速為0.9。請用生動活潑、說故事的語氣朗讀。';
 
   /// 初始化 SharedPreferences（App 啟動時呼叫一次）
   static Future<void> init() async {

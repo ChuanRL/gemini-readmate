@@ -783,7 +783,7 @@ class GeminiService {
     String chunkText = sentences.join(' ');
     if (chunkText.trim().replaceAll('.', '').replaceAll('。', '').isEmpty) return;
 
-    final dynamicPrompt = "請依據這段文字的語境，自行決定最適合的演繹方式。如果是充滿童趣的兒童故事，請用生動活潑、說故事的語氣朗讀；如果是嚴肅的課文或說明文，請用平穩中立的語氣。\n\n另外請遵從以下客製化要求：\n$userCustomPrompt\n\n要朗讀的文字如下（請自然朗讀，遇 ...... 請稍微停頓）：\n$chunkText";
+    final dynamicPrompt = "請遵從以下客製化要求：\n$userCustomPrompt\n\n要朗讀的文字如下（請自然朗讀，遇 ...... 請稍微停頓）：\n$chunkText";
     final requestPayload = {
       "contents": [
         {"role": "user", "parts": [{"text": dynamicPrompt}]}
