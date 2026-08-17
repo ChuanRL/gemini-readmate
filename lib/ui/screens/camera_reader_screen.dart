@@ -273,7 +273,7 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
       _chunks.clear();
       _currentSizeIdx = 0;
       _pendingSentences.clear();
-      _ttsRequestTimes.clear(); // 清空請求紀錄
+      // _ttsRequestTimes.clear(); // 移除以維持跨頁全域防護
       _isPrefetching = false;
       _currentPlayingIndex = -1;
       
