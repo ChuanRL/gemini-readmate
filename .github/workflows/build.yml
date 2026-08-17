@@ -10,8 +10,18 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
+      - name: Free Disk Space (Ubuntu)
+        uses: jlumbroso/free-disk-space@main
+        with:
+          tool-cache: false
+          android: false 
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          swap-storage: true
+
       - uses: actions/checkout@v5
-      
       - name: Set up Java
         uses: actions/setup-java@v5
         with:
@@ -116,4 +126,3 @@ jobs:
         with:
           name: GeminiReadMate-APK
           path: build/app/outputs/flutter-apk/${{ env.APK_NAME }}
-          retention-days: 1
