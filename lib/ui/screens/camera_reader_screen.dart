@@ -61,7 +61,7 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
   static const int _requiredStableFrames = 15; // 約 1.5 ~ 2.5 秒的穩定幀數
 
   // --- 流水線 TTS 狀態機變數 ---
-  final List<int> _chunkSizes = [2, 5, 12, 30, 70];
+  final List<int> _chunkSizes = [2, 3, 4, 5];
   int _currentSizeIdx = 0;
   List<String> _pendingSentences = [];
   
@@ -453,9 +453,9 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
             }
           }
 
-          if (_ttsRequestTimes.length >= 3) {
-            // 檢查倒數第 3 次請求的時間 (動態 3 RPM 限制)
-            final oldestRelevantRequest = _ttsRequestTimes[_ttsRequestTimes.length - 3];
+          if (_ttsRequestTimes.length >= 8) {
+            // 檢查倒數第 8 次請求的時間 (動態 8 RPM 限制)
+            final oldestRelevantRequest = _ttsRequestTimes[_ttsRequestTimes.length - 8];
             final timeSinceOldest = DateTime.now().difference(oldestRelevantRequest);
             
             // 必須大於 65 秒 (含冗餘)
