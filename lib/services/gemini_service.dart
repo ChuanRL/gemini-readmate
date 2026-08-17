@@ -398,11 +398,11 @@ class GeminiService {
     onLog?.call('🔄 [Phase 1] Pre-Rotation: 偵測圖片旋轉角度...');
     
     final phase1Instruction = 
-      'Analyze this image of a book page. The image might be taken sideways and slightly skewed. '
-      '1. Which direction does the top ("head") of the characters point in this photo? (up, down, left, right)\n'
-      '2. What is the fine skew angle of the text lines in degrees? (0-45)\n'
-      '3. Is this fine skew "clockwise" or "counter-clockwise" relative to its main direction?\n'
-      'Output JSON exactly like this: {"text_top_points_to": "right", "skew_degrees": 7, "skew_direction": "counter-clockwise"}';
+      'Analyze the orientation of the text in this image.\n'
+      '1. "main_direction": Which edge of the image does the TOP of the characters point towards? (up, down, left, right)\n'
+      '2. "tilt_degrees": How many degrees is the text tilted from being perfectly straight? (0 if straight, up to 45 if slanted).\n'
+      '3. "tilt_direction": If tilted, is the tilt "clockwise" or "counter-clockwise"?\n'
+      'Output JSON exactly like this: {"main_direction": "up", "tilt_degrees": 20, "tilt_direction": "counter-clockwise"}';
 
     int rotation = 0;
     try {
@@ -428,7 +428,7 @@ class GeminiService {
       final layoutJson = jsonDecode(text);
       
       int baseRotation = 0;
-      switch (layoutJson['text_top_points_to']?.toString().toLowerCase()) {
+      switch (layoutJson['main_direction']?.toString().toLowerCase()) {
         case 'right': baseRotation = 270; break;
         case 'left': baseRotation = 90; break;
         case 'down': baseRotation = 180; break;
@@ -436,8 +436,8 @@ class GeminiService {
         default: baseRotation = 0; break;
       }
       
-      int skew = (layoutJson['skew_degrees'] as num?)?.toInt() ?? 0;
-      String dir = layoutJson['skew_direction']?.toString().toLowerCase() ?? '';
+      int skew = (layoutJson['tilt_degrees'] as num?)?.toInt() ?? 0;
+      String dir = layoutJson['tilt_direction']?.toString().toLowerCase() ?? '';
       
       if (dir == 'clockwise') {
         rotation = baseRotation + skew;
@@ -448,7 +448,7 @@ class GeminiService {
       }
       
       rotation = (rotation + 360) % 360;
-      onLog?.call('✅ 解析主方向 ${layoutJson['text_top_points_to']} 加微調 ($skew $dir) -> 最終旋轉 $rotation 度');
+      onLog?.call('✅ 解析主方向 ${layoutJson['main_direction']} 加微調 ($skew $dir) -> 最終旋轉 $rotation 度');
     } catch (e) {
       onLog?.call('⚠️ [Phase 1] 測量角度失敗，預設不旋轉: $e');
     }
