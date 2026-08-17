@@ -575,15 +575,19 @@ class GeminiService {
       
       List<dynamic> clusters = layoutJson['text_clusters'] ?? [];
       
+      // 新增防呆：剔除模型胡言亂語產生不是 Map (物件) 的異常資料
+      clusters.removeWhere((c) => !(c is Map));
+      
       clusters.sort((a, b) {
-        int seqA = a['cluster_sequence'] ?? 0;
-        int seqB = b['cluster_sequence'] ?? 0;
+        int seqA = (a as Map)['cluster_sequence'] ?? 0;
+        int seqB = (b as Map)['cluster_sequence'] ?? 0;
         return seqA.compareTo(seqB);
       });
 
       for (var c in clusters) {
-        if (c['box'] != null && c['box'].length == 4) {
-          modelTextBoxes.add(List<int>.from(c['box']));
+        final mapC = c as Map;
+        if (mapC['box'] != null && mapC['box'] is List && mapC['box'].length == 4) {
+          modelTextBoxes.add(List<int>.from(mapC['box']));
         }
       }
 

@@ -120,6 +120,11 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
           TextButton(
             onPressed: () {
               Navigator.pop(ctx);
+              setState(() {
+                _state = ReaderState.scanning; // 強制切回相機模式
+                _displayText = '';
+                _isConnecting = false;
+              });
               _startStabilityDetection(); // 使用者確認後才重啟自動偵測
             },
             child: const Text('確定'),
