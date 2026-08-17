@@ -475,26 +475,24 @@ class GeminiService {
 
     onLog?.call('🔄 [Phase 2] OCR Layout: 取得精細的段落資訊...');
     
-    final String phase2InstructionText = '''任務：尋找畫面上的「文字區塊 (Text Blocks)」，並依照自然閱讀順序進行編號。請輸出嚴格的 JSON 格式。
+    final String phase2InstructionText = '''任務：版面分析與邏輯區塊擷取 (Layout Analysis)
 
-【視覺切割規則】
-1. 聚集包裝：將集中排列的文字包覆在【同一個大邊界框】內。
-2. 遇溝分切：遇到巨大的空白或大插圖時，順著版面將文字分為【多個獨立的邊界框】。
-3. 互不重疊：所有文字區塊的邊界框【絕對不可重疊】，且能完整包覆文字。
+這是一頁書本的畫面。請發揮你的專業能力，找出畫面上所有的「邏輯文字區塊 (Text Blocks)」，並判斷它們正確的閱讀順序。
 
-【閱讀順序規則 (Reading Order)】
-這本書可能是世界上任何一種語言（如中文直排、英文橫排等）。
-1. 請觀察文字的排版，找出該語言「最自然的閱讀動線」。
-2. 依照閱讀順序，為每個文字區塊設定 `cluster_sequence`（從 1 開始遞增）。最先讀的區塊是 1。
+【執行要求】
+1. 邏輯分塊：請依據版面設計（如段落、欄位、圖文交錯），將文字劃分為幾個合理的大區塊。請確保語意與排版的完整性，不要過度碎裂。
+2. 閱讀順序：請判斷這本書的語言與排版方向（例如：中文直排由右至左、英文橫排由左至右）。並依照最自然的閱讀動線，為每個區塊設定 `cluster_sequence` (從 1 開始遞增)。
+3. 精準包覆：每個區塊的邊界框 (Bounding Box) 必須能完整包覆該區塊的所有文字，且邊界框之間不可重疊。
 
 【輸出格式要求】
-回傳 JSON 陣列，座標範圍 0 到 1000（代表千分比）。
+回傳嚴格的 JSON 格式，座標範圍 0 到 1000（代表千分比）。
 {
   "layout_analysis": { "detected_language_layout": "vertical_rtl" },
   "text_clusters": [
     {
       "cluster_sequence": 1,
-      "box": [ymin, xmin, ymax, xmax]
+      "box": [ymin, xmin, ymax, xmax],
+      "reason": "右半頁的主文，最先閱讀"
     }
   ]
 }''';
