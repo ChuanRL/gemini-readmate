@@ -435,13 +435,11 @@ class GeminiService {
     onLog?.call('🔄 [Phase 1] Pre-Rotation: 偵測圖片旋轉角度...');
     
     final phase1Instruction = 
-      '任務：判斷圖片中「文字排列的精準傾斜角度」。\n\n'
-      '【執行步驟】\n'
-      '1. main_direction：觀察畫面中文字的「正上方」是指向圖片的哪一邊 (up, down, left, right)。\n'
-      '2. tilt_degrees：觀察文字的水平/垂直基準線。如果文字是傾斜的，請大膽給出真實的「傾斜度數」。這可能是一個大角度（例如 15, 20, 30 度），請如實回報。\n'
-      '3. tilt_direction：這個傾斜是偏向順時針 (clockwise) 還是逆時針 (counter-clockwise)？\n\n'
-      '【輸出格式要求】\n'
-      '請嚴格輸出 JSON：{"main_direction": "up", "tilt_degrees": 20, "tilt_direction": "counter-clockwise"}';
+      'Analyze the orientation of the text in this image. Think step-by-step.\n'
+      '1. "main_direction": Look at the characters. Which edge of the image does the TOP ("head") of the characters point towards? (up, down, left, right)\n'
+      '2. "tilt_degrees": Look at the baseline of the text. How many degrees is the text tilted? Do not hesitate to output a large angle (e.g., 15, 20, 30) if it is truly slanted. Output the absolute degrees.\n'
+      '3. "tilt_direction": If tilted, is the tilt "clockwise" or "counter-clockwise" relative to its main direction?\n'
+      'Output JSON exactly like this: {"main_direction": "left", "tilt_degrees": 20, "tilt_direction": "counter-clockwise"}';
 
     int rotation = 0;
     try {
@@ -514,12 +512,12 @@ class GeminiService {
     
     final String phase2InstructionText = '''任務：版面分析與邏輯區塊擷取 (Layout Analysis)
 
-這是一頁書本的畫面。請發揮你的專業能力，找出畫面上所有的「邏輯文字區塊 (Text Blocks)」，並判斷它們正確的閱讀順序。
+這是一頁書本的畫面。請找出畫面上所有的「大面積文字區塊 (Text Blocks)」，並判斷正確的閱讀順序。
 
 【執行要求】
-1. 邏輯分塊與距離判定：請仔細觀察文字的間距。「必須要有足夠大的分離距離（例如明顯的段落間距、跨頁中線、大型插圖阻擋）」，才能被判定為不同的文字區塊。不要把普通的行距或字距切斷。請確保語意與排版的完整性，不要過度碎裂。
-2. 閱讀順序：請判斷這本書的語言與排版方向（例如：中文直排由右至左、英文橫排由左至右）。並依照最自然的閱讀動線，為每個區塊設定 `cluster_sequence` (從 1 開始遞增)。
-3. 精準包覆：每個區塊的邊界框 (Bounding Box) 必須能完整包覆該區塊的所有文字，且邊界框之間不可重疊。
+1. 聚合相鄰段落 (Merge Adjacent Paragraphs)：請盡可能將相鄰的段落、同一篇幅的文字聚合在【同一個巨大的邊界框】內。除非被跨頁中線或超大型插圖徹底隔開，否則不要切斷它們。
+2. 嚴禁純圖片與頁碼 (No Images/Page Numbers)：邊界框內【必須以文字為主】。絕對不可以為「純插圖」或「孤立的頁碼(如 46, 47)」建立獨立的區塊。
+3. 閱讀順序 (Reading Order)：請判斷排版方向（如中文直排由右至左）。依照最自然的閱讀動線，為每個文字區塊設定 `cluster_sequence` (從 1 開始遞增)。
 
 【輸出格式要求】
 回傳嚴格的 JSON 格式，座標範圍 0 到 1000（代表千分比）。
@@ -529,7 +527,7 @@ class GeminiService {
     {
       "cluster_sequence": 1,
       "box": [ymin, xmin, ymax, xmax],
-      "reason": "右半頁的主文，最先閱讀"
+      "reason": "右半頁的所有相鄰段落主文"
     }
   ]
 }''';
