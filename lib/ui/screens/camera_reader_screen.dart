@@ -125,7 +125,14 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
                 _displayText = '';
                 _isConnecting = false;
               });
-              _startStabilityDetection(); // 使用者確認後才重啟自動偵測
+              
+              // 給予人類 3 秒的絕對安全期 (發呆/舉起手)，
+              // 3 秒後才啟動防手震偵測 (此後需保持畫面穩定約 2 秒才會觸發拍照)
+              Future.delayed(const Duration(seconds: 3), () {
+                if (mounted && _state == ReaderState.scanning) {
+                  _startStabilityDetection();
+                }
+              });
             },
             child: const Text('確定'),
           )

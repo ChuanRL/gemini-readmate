@@ -564,30 +564,32 @@ class GeminiService {
       );
       
       final text = p2Response.data['candidates'][0]['content']['parts'][0]['text'] as String;
-      Map<String, dynamic> layoutJson = jsonDecode(text);
       
-      bindingDirection = layoutJson['layout_analysis']?['binding_direction']?.toString().toLowerCase() ?? 'rtl';
+      String cleanText = text.replaceAll('```json', '').replaceAll('```', '').trim();
+      final dynamic parsedJson = jsonDecode(cleanText);
       
-      int modelMaxX = layoutJson['model_max_x'] ?? 1000;
-      int modelMaxY = layoutJson['model_max_y'] ?? 1000;
-      int modelMinX = layoutJson['model_min_x'] ?? 0;
-      int modelMinY = layoutJson['model_min_y'] ?? 0;
-      
-      List<dynamic> clusters = layoutJson['text_clusters'] ?? [];
-      
-      // 新增防呆：剔除模型胡言亂語產生不是 Map (物件) 的異常資料
-      clusters.removeWhere((c) => !(c is Map));
-      
-      clusters.sort((a, b) {
-        int seqA = (a as Map)['cluster_sequence'] ?? 0;
-        int seqB = (b as Map)['cluster_sequence'] ?? 0;
-        return seqA.compareTo(seqB);
-      });
-
-      for (var c in clusters) {
-        final mapC = c as Map;
-        if (mapC['box'] != null && mapC['box'] is List && mapC['box'].length == 4) {
-          modelTextBoxes.add(List<int>.from(mapC['box']));
+      if (parsedJson is List) {
+        for (var item in parsedJson) {
+           if (item is List && item.length == 4) {
+               List<int> box = item.map((e) => (e as num).toInt()).toList();
+               modelTextBoxes.add(box);
+           }
+        }
+      } else if (parsedJson is Map<String, dynamic>) {
+        Map<String, dynamic> layoutJson = parsedJson;
+        bindingDirection = layoutJson['layout_analysis']?['binding_direction']?.toString().toLowerCase() ?? 'rtl';
+        List<dynamic> clusters = layoutJson['text_clusters'] ?? [];
+        clusters.removeWhere((c) => !(c is Map));
+        clusters.sort((a, b) {
+          int seqA = (a as Map)['cluster_sequence'] ?? 0;
+          int seqB = (b as Map)['cluster_sequence'] ?? 0;
+          return seqA.compareTo(seqB);
+        });
+        for (var c in clusters) {
+          final mapC = c as Map;
+          if (mapC['box'] != null && mapC['box'] is List && mapC['box'].length == 4) {
+            modelTextBoxes.add(List<int>.from(mapC['box']));
+          }
         }
       }
 
