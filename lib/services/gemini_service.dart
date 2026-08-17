@@ -435,11 +435,9 @@ class GeminiService {
     onLog?.call('🔄 [Phase 1] Pre-Rotation: 偵測圖片旋轉角度...');
     
     final phase1Instruction = 
-      'Analyze the orientation of the text in this image. Think step-by-step.\n'
-      '1. "main_direction": Look at the characters. Which edge of the image does the TOP ("head") of the characters point towards? (up, down, left, right)\n'
-      '2. "tilt_degrees": Look at the baseline of the text. How many degrees is the text tilted? Do not hesitate to output a large angle (e.g., 15, 20, 30) if it is truly slanted. Output the absolute degrees.\n'
-      '3. "tilt_direction": If tilted, is the tilt "clockwise" or "counter-clockwise" relative to its main direction?\n'
-      'Output JSON exactly like this: {"main_direction": "left", "tilt_degrees": 20, "tilt_direction": "counter-clockwise"}';
+      'Analyze the orientation of the text in this image.\n'
+      '1. "rotation_needed_degrees": How many degrees CLOCKWISE (from 0 to 359) should this image be rotated so that the text becomes perfectly upright and readable? Output the exact integer degree based on the actual tilt.\n'
+      'Output JSON exactly like this: {"rotation_needed_degrees": 173}';
 
     int rotation = 0;
     try {
@@ -464,28 +462,10 @@ class GeminiService {
       final text = p1Response.data['candidates'][0]['content']['parts'][0]['text'] as String;
       final layoutJson = jsonDecode(text);
       
-      int baseRotation = 0;
-      switch (layoutJson['main_direction']?.toString().toLowerCase()) {
-        case 'right': baseRotation = 270; break;
-        case 'left': baseRotation = 90; break;
-        case 'down': baseRotation = 180; break;
-        case 'up':
-        default: baseRotation = 0; break;
-      }
-      
-      int skew = (layoutJson['tilt_degrees'] as num?)?.toInt() ?? 0;
-      String dir = layoutJson['tilt_direction']?.toString().toLowerCase() ?? '';
-      
-      if (dir == 'clockwise') {
-        rotation = baseRotation + skew;
-      } else if (dir == 'counter-clockwise') {
-        rotation = baseRotation - skew;
-      } else {
-        rotation = baseRotation;
-      }
-      
+      rotation = (layoutJson['rotation_needed_degrees'] as num?)?.toInt() ?? 0;
       rotation = (rotation + 360) % 360;
-      onLog?.call('✅ 解析主方向 ${layoutJson['main_direction']} 加微調 ($skew $dir) -> 最終旋轉 $rotation 度');
+      
+      onLog?.call('✅ 解析完成 -> 最終旋轉 $rotation 度');
     } catch (e) {
       onLog?.call('⚠️ [Phase 1] 測量角度失敗，預設不旋轉: $e');
     }
@@ -791,10 +771,6 @@ class GeminiService {
     if (chunkText.trim().replaceAll('.', '').replaceAll('。', '').isEmpty) return;
 
     final requestPayload = {
-      if (userCustomPrompt.isNotEmpty)
-        "systemInstruction": {
-          "parts": [{"text": userCustomPrompt}]
-        },
       "contents": [
         {"role": "user", "parts": [{"text": chunkText}]}
       ],
