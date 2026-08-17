@@ -515,20 +515,20 @@ class GeminiService {
 這是一頁童書或教材的畫面。請找出畫面上所有的「大面積文字區塊 (Text Blocks)」，並判斷正確的閱讀順序。
 
 【執行原則】
-1. 文字完整與聚合 (最高優先)：請將相鄰、對齊的多行文字，合併成一個「大文字區塊」。絕對以「文字沒有被切斷、沒有遺漏」為最高準則。
-2. 包容圖片邊緣 (容許殘留)：文字框內【允許】包含插圖或背景的邊緣殘留。不要為了閃避圖片而切碎文字！
-3. 分欄切割：遇到明顯的版面分區（例如：上半部文字、下半部文字）時，請將它們切分成不同的獨立區塊，絕對不要重複圈選。
-4. 閱讀順序 (Reading Order)：請判斷排版方向（如中文直排由右至左）。依照最自然的閱讀動線，為每個文字區塊設定 `cluster_sequence` (從 1 開始遞增)。
+1. 聚合相鄰段落 (Merge Adjacent Paragraphs)：請盡可能將方向相同、相鄰的段落與標題，聚合在【同一個巨大的邊界框】內。除非被跨頁中線或超大型插圖徹底隔開，否則不要切斷它們。
+2. 包容圖片邊緣 (容許殘留)：文字框內【允許】包含插圖或背景的邊緣殘留。絕對不要為了閃避圖片而切碎文字！
+3. 分欄切割：遇到明顯的版面分區時，才將它們切分成不同的獨立區塊，絕對不要重複圈選。
+4. 閱讀順序 (Reading Order)：依照該圖片語言最自然的閱讀動線，為每個文字區塊設定 `cluster_sequence` (從 1 開始遞增)。
 
 【輸出格式要求】
 回傳嚴格的 JSON 格式，無 Markdown 標籤，座標範圍 0 到 1000（代表千分比）。
 {
-  "layout_analysis": { "detected_language_layout": "vertical_rtl" },
+  "layout_analysis": { "detected_language_layout": "<direction>" },
   "text_clusters": [
     {
       "cluster_sequence": 1,
       "box": [ymin, xmin, ymax, xmax],
-      "reason": "右半頁或上半部的所有相鄰段落主文"
+      "reason": "<explain your reasoning>"
     }
   ]
 }''';
@@ -790,10 +790,13 @@ class GeminiService {
     String chunkText = sentences.join(' ');
     if (chunkText.trim().replaceAll('.', '').replaceAll('。', '').isEmpty) return;
 
-    final dynamicPrompt = "請遵從以下客製化要求：\n$userCustomPrompt\n\n要朗讀的文字如下（請自然朗讀，遇 ...... 請稍微停頓）：\n$chunkText";
     final requestPayload = {
+      if (userCustomPrompt.isNotEmpty)
+        "systemInstruction": {
+          "parts": [{"text": userCustomPrompt}]
+        },
       "contents": [
-        {"role": "user", "parts": [{"text": dynamicPrompt}]}
+        {"role": "user", "parts": [{"text": chunkText}]}
       ],
       "generationConfig": {
         "responseModalities": ["AUDIO"],
