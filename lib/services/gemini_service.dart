@@ -18,6 +18,34 @@ FutureOr<R> Function() _createTask<T, R>(T payload, R Function(T) handler) {
   return () => handler(payload);
 }
 
+Map<String, dynamic> _isolateCreateThumbnail(Map<String, dynamic> args) {
+  final String imagePath = args['imagePath'];
+  
+  final bytes = File(imagePath).readAsBytesSync();
+  var decoded = img.decodeImage(bytes);
+  if (decoded == null) return {'base64': ''};
+  
+  int origW = decoded.width;
+  int origH = decoded.height;
+  int targetW = origW;
+  int targetH = origH;
+  if (origW > 1024 || origH > 1024) {
+    if (origW > origH) {
+      targetW = 1024;
+      targetH = (origH * (1024 / origW)).toInt();
+    } else {
+      targetH = 1024;
+      targetW = (origW * (1024 / origH)).toInt();
+    }
+  }
+  
+  var proxy = img.copyResize(decoded, width: targetW, height: targetH);
+  final proxyJpg = img.encodeJpg(proxy, quality: 80);
+  return {
+    'base64': base64Encode(proxyJpg)
+  };
+}
+
 Map<String, dynamic> _isolatePhase15(Map<String, dynamic> args) {
   final String imagePath = args['imagePath'];
   final int rotation = args['rotation'];
@@ -390,7 +418,16 @@ class GeminiService {
     void Function(String)? onLog,
     int rotation = 0,
   }) async* {
-    final base64Jpeg = base64Encode(File(imagePath).readAsBytesSync());
+    onLog?.call('🔄 [Phase 0] 產生輕量縮圖供角度測量...');
+    final Map<String, dynamic> thumbData = await Isolate.run(_createTask({
+      'imagePath': imagePath,
+    }, _isolateCreateThumbnail));
+    final base64Jpeg = thumbData['base64'] as String;
+    if (base64Jpeg.isEmpty) {
+      onLog?.call('⚠️ [Phase 0] 縮圖產生失敗');
+      yield {'isBook': false, 'text': ''};
+      return;
+    }
     final topModels = await _discoverFlashModel(apiKey, onLog: onLog);
     _cancelToken = CancelToken();
     final dio = _createDio(onLog: onLog);
@@ -480,7 +517,7 @@ class GeminiService {
 這是一頁書本的畫面。請發揮你的專業能力，找出畫面上所有的「邏輯文字區塊 (Text Blocks)」，並判斷它們正確的閱讀順序。
 
 【執行要求】
-1. 邏輯分塊：請依據版面設計（如段落、欄位、圖文交錯），將文字劃分為幾個合理的大區塊。請確保語意與排版的完整性，不要過度碎裂。
+1. 邏輯分塊與距離判定：請仔細觀察文字的間距。「必須要有足夠大的分離距離（例如明顯的段落間距、跨頁中線、大型插圖阻擋）」，才能被判定為不同的文字區塊。不要把普通的行距或字距切斷。請確保語意與排版的完整性，不要過度碎裂。
 2. 閱讀順序：請判斷這本書的語言與排版方向（例如：中文直排由右至左、英文橫排由左至右）。並依照最自然的閱讀動線，為每個區塊設定 `cluster_sequence` (從 1 開始遞增)。
 3. 精準包覆：每個區塊的邊界框 (Bounding Box) 必須能完整包覆該區塊的所有文字，且邊界框之間不可重疊。
 

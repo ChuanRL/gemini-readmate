@@ -1,7 +1,7 @@
 name: gemini_readmate
 description: "小樹懶伴讀 - 專為幼童與學習障礙者設計的智慧閱讀輔助"
 publish_to: 'none'
-version: 0.6.19+56
+version: 0.6.19+57
 
 environment:
   sdk: '>=3.2.0 <4.0.0'
