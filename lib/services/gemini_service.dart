@@ -399,20 +399,14 @@ class GeminiService {
     
     final phase1Instruction = 
       '你是一個專業的排版分析與圖片預處理引擎。\n'
-      '我有一張拍攝了實體書籍的相片，請分析相片中「文字字體的實際朝向」。\n'
-      '請找出畫面中多數文字的「頭部」（也就是字體的正上方）指向哪裡。\n'
-      '如果文字頭部指向左邊，代表這張照片向逆時針倒了90度，你需要順時針轉90度。\n'
-      '如果文字頭部指向下面，代表這張照片倒反了，你需要順時針轉180度。\n'
-      '如果文字頭部指向右邊，代表這張照片向順時針倒了90度，你需要順時針轉270度。\n'
-      '如果文字頭部指向上方（正常閱讀方向），則旋轉0度。\n\n'
-      '請告訴我為了讓文字轉為正向（文字頭部朝上），需要將這張相片「順時針」旋轉多少度。\n\n'
-      '請輸出 JSON 格式：\n'
+      '我有一張拍攝了實體書籍的相片，請分析相片中「文字字體的實際朝向」與「傾斜度」。\n\n'
+      '1. 判斷文字的頭部方向：請找出畫面中多數文字的「頭部」（也就是字體的正上方）指向圖片的哪一個方向（up, down, left, right）。\n'
+      '2. 判斷微調傾斜：假設已經把文字轉正，請判斷文字整體是否還有微小的傾斜？如果順時針傾斜，填正數（例如 3）；如果逆時針傾斜，填負數（例如 -2）。若幾乎沒有傾斜，請填 0。\n\n'
+      '請只輸出 JSON 格式，不要包含任何 Markdown 標記，不要有 ```json。\n'
       '{\n'
-      '  "major_rotation": 0, // 大方向旋轉：只能是 0, 90, 180, 或 270。\n'
-      '  "fine_skew": 0 // 微調傾斜：-45 到 45 度（正值代表順時針，負值代表逆時針）。\n'
-      '}\n\n'
-      '請完全依據畫面中「單個文字的頭部方向」來判斷，不要管段落是橫排還是直排。\n'
-      '請只輸出 JSON，不要有任何 Markdown 標記，不要有 ```json。';
+      '  "text_top_direction": "right", // 只能是 "up", "down", "left", 或 "right"\n'
+      '  "fine_skew": 2 // 微調角度，例如 -5 到 5\n'
+      '}';
 
     int rotation = 0;
     try {
@@ -437,13 +431,22 @@ class GeminiService {
       final text = p1Response.data['candidates'][0]['content']['parts'][0]['text'] as String;
       final layoutJson = jsonDecode(text);
       
-      int majorRotation = (layoutJson['major_rotation'] as num?)?.toInt() ?? 0;
+      String direction = layoutJson['text_top_direction']?.toString().toLowerCase() ?? 'up';
       int fineSkew = (layoutJson['fine_skew'] as num?)?.toInt() ?? 0;
+      
+      int majorRotation = 0;
+      if (direction == 'right') {
+        majorRotation = 270; // 逆時針 90 度
+      } else if (direction == 'left') {
+        majorRotation = 90; // 順時針 90 度
+      } else if (direction == 'down') {
+        majorRotation = 180;
+      }
       
       rotation = majorRotation + fineSkew;
       rotation = (rotation + 360) % 360;
       
-      onLog?.call('✅ 解析主旋轉 $majorRotation 加微調 $fineSkew -> 最終旋轉 $rotation 度');
+      onLog?.call('✅ 解析方向: $direction (轉$majorRotation度) 加微調 $fineSkew -> 最終旋轉 $rotation 度');
     } catch (e) {
       onLog?.call('⚠️ [Phase 1] 測量角度失敗，預設不旋轉: $e');
     }
