@@ -398,11 +398,13 @@ class GeminiService {
     onLog?.call('🔄 [Phase 1] Pre-Rotation: 偵測圖片旋轉角度...');
     
     final phase1Instruction = 
-      'Analyze the orientation of the text in this image.\n'
-      '1. "main_direction": Which edge of the image does the TOP of the characters point towards? (up, down, left, right)\n'
-      '2. "tilt_degrees": How many degrees is the text tilted from being perfectly straight? (0 if straight, up to 45 if slanted).\n'
-      '3. "tilt_direction": If tilted, is the tilt "clockwise" or "counter-clockwise"?\n'
-      'Output JSON exactly like this: {"main_direction": "up", "tilt_degrees": 20, "tilt_direction": "counter-clockwise"}';
+      '任務：判斷圖片中「文字排列的精準傾斜角度」。\n\n'
+      '【執行步驟】\n'
+      '1. main_direction：觀察畫面中文字的「正上方」是指向圖片的哪一邊 (up, down, left, right)。\n'
+      '2. tilt_degrees：觀察文字的水平/垂直基準線。如果文字是傾斜的，請大膽給出真實的「傾斜度數」。這可能是一個大角度（例如 15, 20, 30 度），請如實回報。\n'
+      '3. tilt_direction：這個傾斜是偏向順時針 (clockwise) 還是逆時針 (counter-clockwise)？\n\n'
+      '【輸出格式要求】\n'
+      '請嚴格輸出 JSON：{"main_direction": "up", "tilt_degrees": 20, "tilt_direction": "counter-clockwise"}';
 
     int rotation = 0;
     try {
@@ -473,29 +475,26 @@ class GeminiService {
 
     onLog?.call('🔄 [Phase 2] OCR Layout: 取得精細的段落資訊...');
     
-    final String phase2InstructionText = '''任務：尋找畫面上的「文字區塊 (Text Blocks)」，並輸出邊界框 (Bounding Box)，格式為嚴格的 JSON。
+    final String phase2InstructionText = '''任務：尋找畫面上的「文字區塊 (Text Blocks)」，並依照自然閱讀順序進行編號。請輸出嚴格的 JSON 格式。
 
-【執行規則】
-1. 聚集包裝：請將集中排列的文字，包覆在【同一個大邊界框】內。
-2. 遇溝分切：遇到巨大的空白斷層或大型插圖時，請順著版面，將文字分為【多個獨立的邊界框】（例如：上半部一個框、下半部一個框）。
-3. 寬容插圖：邊界框內可以包含部分插圖，只要確保文字完整不被切斷即可。
-4. 互不重疊：所有文字區塊的邊界框【絕對不可重疊】。
+【視覺切割規則】
+1. 聚集包裝：將集中排列的文字包覆在【同一個大邊界框】內。
+2. 遇溝分切：遇到巨大的空白或大插圖時，順著版面將文字分為【多個獨立的邊界框】。
+3. 互不重疊：所有文字區塊的邊界框【絕對不可重疊】，且能完整包覆文字。
+
+【閱讀順序規則 (Reading Order)】
+這本書可能是世界上任何一種語言（如中文直排、英文橫排等）。
+1. 請觀察文字的排版，找出該語言「最自然的閱讀動線」。
+2. 依照閱讀順序，為每個文字區塊設定 `cluster_sequence`（從 1 開始遞增）。最先讀的區塊是 1。
 
 【輸出格式要求】
-請回傳 JSON 陣列，座標範圍為 0 到 1000（代表相對於圖片寬高的千分比）。
+回傳 JSON 陣列，座標範圍 0 到 1000（代表千分比）。
 {
-  "model_max_x": 1000, "model_max_y": 1000, "model_min_x": 0, "model_min_y": 0,
-  "layout_analysis": { "binding_direction": "rtl" },
+  "layout_analysis": { "detected_language_layout": "vertical_rtl" },
   "text_clusters": [
     {
       "cluster_sequence": 1,
-      "box": [ymin, xmin, ymax, xmax],
-      "reason": "右半頁的上半部文字聚落"
-    },
-    {
-      "cluster_sequence": 2,
-      "box": [ymin, xmin, ymax, xmax],
-      "reason": "右半頁的下半部文字聚落"
+      "box": [ymin, xmin, ymax, xmax]
     }
   ]
 }''';
