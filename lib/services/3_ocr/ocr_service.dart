@@ -35,7 +35,7 @@ class OcrService {
         onLog?.call('▶️ 發送 Chunk \${i + 1} / \${processedChunks.length} (RPM限流發送)');
 
         try {
-          final dir = Directory('/storage/emulated/0/Download/unupload');
+          final dir = Directory('/sdcard/Android/data/com.chuanrl.gemini_readmate/files/unupload');
           if (!await dir.exists()) {
             await dir.create(recursive: true);
           }

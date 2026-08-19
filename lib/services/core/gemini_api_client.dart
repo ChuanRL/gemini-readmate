@@ -79,7 +79,10 @@ class GeminiApiClient {
   }
 
   static Future<List<String>> discoverFlashModel(String apiKey, {void Function(String)? onLog}) async {
-    if (_cachedModel != null) return _cachedModel!;
+    if (_cachedModel != null) {
+      onLog?.call('🔍 [Cache] 沿用 OCR 模型: ${_cachedModel!.first}');
+      return _cachedModel!;
+    }
     
     bool isValid = false;
     for (int i = 0; i < 3; i++) {
@@ -109,7 +112,10 @@ class GeminiApiClient {
   }
 
   static Future<List<String>> discoverTTSModel(String apiKey, {void Function(String)? onLog}) async {
-    if (_cachedTtsModel != null) return _cachedTtsModel!;
+    if (_cachedTtsModel != null) {
+      onLog?.call('🔍 [Cache] 沿用 TTS 模型: ${_cachedTtsModel!.first}');
+      return _cachedTtsModel!;
+    }
     
     bool isValid = false;
     for (int i = 0; i < 3; i++) {

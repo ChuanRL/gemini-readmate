@@ -78,8 +78,8 @@ class CropService {
        int ymaxRot = ((box[2] - modelMinY) * scaleY).toInt();
        int xmaxRot = ((box[3] - modelMinX) * scaleX).toInt();
        
-       int padY = (rotOrigH * 0.04).toInt();
-       int padX = (rotOrigW * 0.04).toInt();
+       int padY = (rotOrigH * 0.02).toInt();
+       int padX = (rotOrigW * 0.02).toInt();
        
        yminRot = (yminRot - padY).clamp(0, rotOrigH);
        xminRot = (xminRot - padX).clamp(0, rotOrigW);
@@ -125,10 +125,10 @@ class CropService {
 Act as an expert OCR layout engine like Adobe Scan or Microsoft OneNote. Identify all structural text blocks on this image and determine their correct reading order.
 
 [Layout Analysis Rules]
-1. Simple Grouping: Group continuous text, paragraphs, and headings into large, simple bounding boxes. Keep the text unified to ensure optimal clarity for OCR processing.
-2. Flexible Boundaries: Create generous bounding boxes that encompass the entire text area, even if the text shape is irregular or shaped by illustrations. It is perfectly fine to include surrounding illustrations within the text box.
-3. Logical Slicing: Create separate bounding boxes for text areas divided by distinct columns, wide gaps, or large illustrations. 
-4. Reading Sequence: Determine the natural human reading flow based on the visual layout. Use printed page numbers, if available, to guide the reading sequence. Assign a sequential `cluster_sequence` to each text block starting from 1.
+1. Simple Grouping: Merge headings and titles into the exact same bounding box as their corresponding body paragraphs. Keep all related text unified in one large block.
+2. Generous Boundaries: Draw spacious boxes that wrap the whole text area. Include nearby illustrations inside the box to keep the text block simple and whole.
+3. Logical Slicing: Draw distinct bounding boxes only when text is separated by distinct columns, wide gaps, or large illustrations.
+4. Reading Sequence: Order the text blocks to follow the natural reading flow. Rely on visible printed page numbers to decide the sequence, starting from the lowest page number. Ensure the logical continuity of the story.
 
 [Output Format]
 Respond ONLY with JSON using coordinate ranges 0 to 1000.
