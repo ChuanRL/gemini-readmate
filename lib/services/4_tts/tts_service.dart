@@ -85,6 +85,9 @@ class TtsService {
     
     for (int m = 0; m < topModels.length; m++) {
       final modelName = topModels[m];
+      
+      onLog?.call('🔊 [TTS 請求] 正在使用模型 \$modelName 朗讀: "\${chunkText.length > 15 ? chunkText.substring(0, 15) + '...' : chunkText}"');
+      
       int retries = 0;
       bool modelSuccess = false;
       

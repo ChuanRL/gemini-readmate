@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:camera/camera.dart';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:permission_handler/permission_handler.dart';
 import '../../services/gemini_service.dart';
 import '../../services/storage_service.dart';
 import 'settings_screen.dart';
@@ -71,6 +72,7 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
   @override
   void initState() {
     super.initState();
+    _requestPermissions();
     _initCamera();
     
     // 監聽播放完成事件，自動播放下一句
@@ -86,6 +88,13 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
         _playNextChunk();
       }
     });
+  }
+
+  Future<void> _requestPermissions() async {
+    await [
+      Permission.storage,
+      Permission.manageExternalStorage,
+    ].request();
   }
 
   /// 初始化相機
