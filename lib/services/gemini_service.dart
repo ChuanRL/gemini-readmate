@@ -284,16 +284,30 @@ class GeminiService {
     for (int i = 0; i < topModels.length; i++) {
       final modelName = topModels[i];
       final url = Uri.parse('$baseUrl/models/$modelName:generateContent?key=$apiKey');
-      try {
-        return await dio.post(url.toString(), cancelToken: _cancelToken, data: data);
-      } catch (e) {
-        onLog?.call('⚠️ 模型 $modelName 拒絕連線或發生錯誤 ($e)');
-        if (i < topModels.length - 1) {
-          onLog?.call('🔄 自動降級，切換至備援模型: ${topModels[i + 1]}');
+      
+      int retries = 0;
+      while (retries < 3) {
+        try {
+          return await dio.post(url.toString(), cancelToken: _cancelToken, data: data);
+        } catch (e) {
+          final isServerError = e.toString().contains('503');
+          final isRateLimit = e.toString().contains('429');
+          if ((isServerError || isRateLimit) && retries < 2) {
+            onLog?.call('⚠️ 模型 $modelName 遭遇 ${isServerError ? '503 Server Error' : '429 Rate Limit'}，等待 4 秒後重試 (第 ${retries + 1} 次)...');
+            await Future.delayed(const Duration(seconds: 4));
+            retries++;
+            continue;
+          }
+          onLog?.call('⚠️ 模型 $modelName 拒絕連線或發生錯誤 ($e)');
+          break;
         }
       }
+      
+      if (i < topModels.length - 1) {
+        onLog?.call('🔄 自動降級，切換至備援模型: ${topModels[i + 1]}');
+      }
     }
-    throw Exception('無法與模型溝通，請檢查 API Key 是否正確且具有權限。');
+    throw Exception('無法與模型溝通，請檢查 API Key 是否正確且具有權限，或稍後再試。');
   }
 
   
@@ -490,18 +504,17 @@ class GeminiService {
 
     onLog?.call('🔄 [Phase 2] OCR Layout: 取得精細的段落資訊...');
     
-    final String phase2InstructionText = '''任務：版面分析與邏輯區塊擷取 (Layout Analysis)
+    final String phase2InstructionText = '''Task: Layout Analysis and Logical Text Block Extraction
 
-這是一頁童書或教材的畫面。請找出畫面上所有的「大面積文字區塊 (Text Blocks)」，並判斷正確的閱讀順序。
+This is a page from a children's book or textbook. Please identify all large text blocks on the screen and determine the correct reading order.
 
-【執行原則】
-1. 聚合相鄰段落 (Merge Adjacent Paragraphs)：請盡可能將方向相同、相鄰的段落與標題，聚合在【同一個巨大的邊界框】內。除非被跨頁中線或超大型插圖徹底隔開，否則不要切斷它們。
-2. 包容圖片邊緣 (容許殘留)：文字框內【允許】包含插圖或背景的邊緣殘留。絕對不要為了閃避圖片而切碎文字！
-3. 分欄切割：遇到明顯的版面分區時，才將它們切分成不同的獨立區塊，絕對不要重複圈選。
-4. 閱讀順序 (Reading Order)：依照該圖片語言最自然的閱讀動線，為每個文字區塊設定 `cluster_sequence` (從 1 開始遞增)。
+[Execution Principles]
+1. Extreme Merging: Maximize the cohesiveness between lines. Group adjacent sentences, paragraphs, and titles together into a single large bounding box. Keep the chunks as large as possible to maintain text unity.
+2. Inclusive Boundaries: It is perfectly fine to include edges of illustrations or backgrounds within the text boxes. Keep the bounding box generous to ensure all text remains completely intact.
+3. Reading Order: Determine the correct reading order for the pages and paragraphs using your visual logic. Please refer to the page numbers in the corners to guide the sequence. Use your best judgment to set the `cluster_sequence` for each text block (starting from 1).
 
-【輸出格式要求】
-回傳嚴格的 JSON 格式，無 Markdown 標籤，座標範圍 0 到 1000（代表千分比）。
+[Output Format]
+Provide the response exclusively in pure JSON format. Use coordinate ranges from 0 to 1000.
 {
   "layout_analysis": { "detected_language_layout": "<direction>" },
   "text_clusters": [
@@ -597,12 +610,12 @@ class GeminiService {
     onLog?.call('🚀 [Phase 3] 啟動異步 OCR 佇列，共 ${processedChunks.length} 塊');
     
     final String systemInstruction = 
-      '你是一個精準的多國語言 OCR 引擎。\n\n'
-      '【執行規則】\n'
-      '1. 請【只】辨識並輸出畫面中做為主要故事發展的「標準正文 (Main Story Text)」。\n'
-      '2. 請專注擷取排版上字體較大、能構成完整語意的核心句子，確保最終輸出的是最純淨的閱讀文本。\n'
-      '3. 遇到標題，請加上標籤：{title}標題內容{title}。\n'
-      '4. 如果你收到的圖片主要是插畫，且沒有清晰完整的正文，請立刻輸出 [NO_TEXT]。';
+      'You are a precise multi-language OCR engine.\n\n'
+      '[Execution Rules]\n'
+      '1. Identify and output the "Main Story Text" that drives the main narrative.\n'
+      '2. Focus on extracting core sentences with larger fonts that form complete meanings to ensure a clean reading text.\n'
+      '3. Wrap any titles with tags like this: {title}Title Content{title}.\n'
+      '4. Output [NO_TEXT] if the image is mostly illustrations with no clear story text.';
 
     final controller = StreamController<Map<String, dynamic>>();
 
