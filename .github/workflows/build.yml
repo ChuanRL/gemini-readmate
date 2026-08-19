@@ -120,13 +120,13 @@ jobs:
           APK_NAME="GeminiReadMate-v${VERSION}.apk"
           mv build/app/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/$APK_NAME
           echo "APK_NAME=$APK_NAME" >> $GITHUB_ENV
+          echo "VERSION=$VERSION" >> $GITHUB_ENV
         
-      - name: Upload APK to transfer.sh
-        run: |
-          echo "Uploading ${{ env.APK_NAME }} to transfer.sh..."
-          DOWNLOAD_URL=$(curl --upload-file "build/app/outputs/flutter-apk/${{ env.APK_NAME }}" "https://transfer.sh/${{ env.APK_NAME }}")
-          echo ""
-          echo "========================================================"
-          echo "✅ 打包完成！請點擊以下網址下載 APK："
-          echo "$DOWNLOAD_URL"
-          echo "========================================================"
+      - name: Create Release and Upload APK
+        uses: softprops/action-gh-release@v2
+        with:
+          files: build/app/outputs/flutter-apk/${{ env.APK_NAME }}
+          tag_name: v${{ env.VERSION }}
+          name: Release v${{ env.VERSION }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
