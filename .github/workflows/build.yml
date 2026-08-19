@@ -9,6 +9,8 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Free Disk Space (Ubuntu)
         uses: jlumbroso/free-disk-space@main
@@ -121,6 +123,13 @@ jobs:
           mv build/app/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/$APK_NAME
           echo "APK_NAME=$APK_NAME" >> $GITHUB_ENV
           echo "VERSION=$VERSION" >> $GITHUB_ENV
+          
+      - name: Upload APK (Original V7)
+        uses: actions/upload-artifact@v7
+        continue-on-error: true
+        with:
+          name: GeminiReadMate-APK
+          path: build/app/outputs/flutter-apk/${{ env.APK_NAME }}
         
       - name: Create Release and Upload APK
         uses: softprops/action-gh-release@v2
