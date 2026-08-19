@@ -504,14 +504,15 @@ class GeminiService {
 
     onLog?.call('🔄 [Phase 2] OCR Layout: 取得精細的段落資訊...');
     
-    final String phase2InstructionText = '''Task: Layout Analysis
+    final String phase2InstructionText = '''Task: Document Layout Analysis & Text Block Extraction
 
-Identify the major text areas on this image. 
+Act as an expert OCR layout engine like Adobe Scan or Microsoft OneNote. Identify all structural text blocks on this image and determine their correct reading order.
 
-[Rules]
-1. Minimum Boxes: Combine all text on a single page into ONE single large bounding box. If this is a two-page spread, create exactly two boxes total. Group titles and paragraphs together.
-2. Box Boundaries: Make the box large enough to cover all text completely. It is fully acceptable if the box includes parts of the illustrations.
-3. Reading Sequence: Find the printed page numbers on the image. Assign `cluster_sequence` strictly in ascending order of the printed page numbers (smaller page number first). For text on the same page, follow the natural reading direction.
+[Layout Analysis Rules]
+1. Simple Grouping: Group continuous text, paragraphs, and headings into large, simple bounding boxes. Keep the text unified to ensure optimal clarity for OCR processing.
+2. Flexible Boundaries: Create generous bounding boxes that encompass the entire text area, even if the text shape is irregular or shaped by illustrations. It is perfectly fine to include surrounding illustrations within the text box.
+3. Logical Slicing: Create separate bounding boxes for text areas divided by distinct columns, wide gaps, or large illustrations. 
+4. Reading Sequence: Determine the natural human reading flow based on the visual layout. Use printed page numbers, if available, to guide the reading sequence. Assign a sequential `cluster_sequence` to each text block starting from 1.
 
 [Output Format]
 Respond ONLY with JSON using coordinate ranges 0 to 1000.
