@@ -504,17 +504,17 @@ class GeminiService {
 
     onLog?.call('🔄 [Phase 2] OCR Layout: 取得精細的段落資訊...');
     
-    final String phase2InstructionText = '''Task: Layout Analysis and Logical Text Block Extraction
+    final String phase2InstructionText = '''Task: Layout Analysis
 
-This is a page from a children's book or textbook. Please identify all large text blocks on the screen and determine the correct reading order.
+Identify the major text areas on this image. 
 
-[Execution Principles]
-1. Extreme Merging: Maximize the cohesiveness between lines. Group adjacent sentences, paragraphs, and titles together into a single large bounding box. Keep the chunks as large as possible to maintain text unity.
-2. Inclusive Boundaries: It is perfectly fine to include edges of illustrations or backgrounds within the text boxes. Keep the bounding box generous to ensure all text remains completely intact.
-3. Reading Order: Determine the correct reading order for the pages and paragraphs using your visual logic. Please refer to the page numbers in the corners to guide the sequence. Use your best judgment to set the `cluster_sequence` for each text block (starting from 1).
+[Rules]
+1. Minimum Boxes: Combine all text on a single page into ONE single large bounding box. If this is a two-page spread, create exactly two boxes total. Group titles and paragraphs together.
+2. Box Boundaries: Make the box large enough to cover all text completely. It is fully acceptable if the box includes parts of the illustrations.
+3. Reading Sequence: Find the printed page numbers on the image. Assign `cluster_sequence` strictly in ascending order of the printed page numbers (smaller page number first). For text on the same page, follow the natural reading direction.
 
 [Output Format]
-Provide the response exclusively in pure JSON format. Use coordinate ranges from 0 to 1000.
+Respond ONLY with JSON using coordinate ranges 0 to 1000.
 {
   "layout_analysis": { "detected_language_layout": "<direction>" },
   "text_clusters": [
