@@ -112,9 +112,44 @@ class GeminiApiClient {
   }
 
   static Future<List<String>> discoverTTSModel(String apiKey, {void Function(String)? onLog}) async {
-    // 依據專案約束強制鎖定 2026 年 TTS 預覽版
-    onLog?.call('🎯 依照 2026 專案約束：強制鎖定 TTS 模型 gemini-3.1-flash-tts-preview');
-    return ['gemini-3.1-flash-tts-preview'];
+    if (_cachedTtsModel != null) {
+      onLog?.call('🔍 [Cache] 沿用 TTS 模型: \${_cachedTtsModel!.first}');
+      return _cachedTtsModel!;
+    }
+    
+    bool isValid = false;
+    for (int i = 0; i < 3; i++) {
+      onLog?.call('🔍 驗證 API Key (TTS) (\${i+1}/3)...');
+      isValid = await validateApiKey(apiKey, onLog: onLog);
+      if (isValid) break;
+      if (i < 2) await Future.delayed(const Duration(seconds: 1));
+    }
+    
+    if (!isValid) {
+      final msg = '無法與 TTS 模型溝通，請檢查 API Key 是否正確且具有權限。';
+      onLog?.call('❌ \$msg');
+      throw Exception(msg);
+    }
+
+    try {
+      final dio = createDio(onLog: onLog);
+      final baseUrl = getBaseUrl();
+      final resp = await dio.get('\$baseUrl/models', queryParameters: {'key': apiKey});
+      final models = (resp.data['models'] as List<dynamic>?) ?? [];
+      
+      // 將專案指定的 TTS 模型注入清單中參與評分 (防範 API 未公開預覽版)
+      models.add({"name": "models/gemini-3.1-flash-tts-preview", "supportedGenerationMethods": ["generateContent"]});
+      models.add({"name": "models/gemini-2.5-flash-tts", "supportedGenerationMethods": ["generateContent"]});
+      
+      final bestModels = ModelSelectorService.selectBestModel(models, isOcr: false, onLog: onLog);
+      _cachedTtsModel = bestModels;
+      return bestModels;
+    } catch (e) {
+      final fallback = ['gemini-3.1-flash-tts-preview', 'gemini-2.5-flash-tts'];
+      onLog?.call('⚠️ 模型清單獲取異常 (\$e)，啟用安全備援: \$fallback');
+      _cachedTtsModel = fallback;
+      return fallback;
+    }
   }
 
   static Future<Response> executeWithFallback({

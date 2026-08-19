@@ -64,27 +64,16 @@ class ModelSelectorService {
 
     final String name = (modelJson['name'] ?? '').toString().toLowerCase();
     
-    // 嚴格依照指示：只留下帶有 tts 的模型
+    // 嚴格依照指示：只留下帶有 tts 的模型，不要管其他
     if (!name.contains('tts')) return -9999.0;
 
-    double score = _extractVersion(name) * 100.0;
-    if (name.contains('tts')) {
-      score += 5000.0; // 擁有 tts 字眼的專屬模型享有絕對優先權
-    } else if (name.contains('live') || name.contains('voice')) {
-      score += 2000.0; // 擁有 live 或 voice 字眼的專屬模型為次優選 (保證絕對大於任何純文字模型)
-    } else if (name.contains('flash')) {
-      score += 100.0;  // 舊版或純文字 Flash 墊底備用
-    } else {
-      score -= 500.0;  // 其他非語音模型重扣分
-    }
+    // 單純以版本新舊來排序 (例如 3.1 -> 3.1, 4.0 -> 4.0)
+    // 以保留未來出現更優模型的擴充彈性，延長 APP 壽命
+    double score = _extractVersion(name);
 
-    if (name.contains('lite')) score += 50.0; // Lite 輕量化額外加分
-
-    if (name.contains('pro')) score -= 5000.0; // 【絕對防護】禁止 Pro 燒錢
-
-    // 預覽版輕微扣分：讓 3.6-TTS (正式) > 3.6-TTS-Preview > 3.5-TTS (正式)
+    // 在相同版本號的情況下，正式版稍微優先於預覽版
     if (name.contains('preview') || name.contains('experimental')) {
-      score -= 10.0;
+      score -= 0.01;
     }
 
     return score;
