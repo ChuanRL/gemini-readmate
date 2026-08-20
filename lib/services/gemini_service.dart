@@ -40,7 +40,7 @@ class GeminiService {
       );
 
     } catch (e) {
-      onLog?.call('🚨 處理流程發生錯誤: \$e');
+      onLog?.call('🚨 處理流程發生錯誤: $e');
       yield {'isBook': false, 'text': ''};
     }
   }
@@ -61,7 +61,7 @@ class GeminiService {
         onLog: onLog,
       );
     } catch (e) {
-      onLog?.call('🚨 TTS 流程發生錯誤: \$e');
+      onLog?.call('🚨 TTS 流程發生錯誤: $e');
     }
   }
 

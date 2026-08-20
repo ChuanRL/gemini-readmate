@@ -62,7 +62,7 @@ class TtsService {
     if (chunkText.trim().replaceAll('.', '').replaceAll('。', '').isEmpty) return;
 
     // Apply the user custom prompt dynamically by prepending it as an instruction.
-    final finalPrompt = "\$userCustomPrompt\\n\\n\$chunkText";
+    final finalPrompt = "$userCustomPrompt\\n\\n$chunkText";
 
     final requestPayload = {
       "contents": [
@@ -94,7 +94,7 @@ class TtsService {
       
       while (retries < 3 && !modelSuccess) {
         try {
-          final url = Uri.parse('\$baseUrl/models/\$modelName:generateContent?key=\$apiKey');
+          final url = Uri.parse('$baseUrl/models/$modelName:generateContent?key=$apiKey');
           final response = await dio.post(url.toString(), cancelToken: GeminiApiClient.cancelToken, data: requestPayload);
           
           final data = response.data as Map<String, dynamic>;
@@ -104,7 +104,7 @@ class TtsService {
           final content = candidates[0]['content'];
           if (content == null) {
             final finishReason = candidates[0]['finishReason'];
-            throw Exception('被 API 拒絕生成 (FinishReason: \$finishReason)');
+            throw Exception('被 API 拒絕生成 (FinishReason: $finishReason)');
           }
           
           final parts = content['parts'] as List<dynamic>?;
@@ -132,12 +132,12 @@ class TtsService {
           break;
         } catch (e) {
           if (e.toString().contains('429') && retries < 2) {
-            onLog?.call('⚠️ 模型 \$modelName 遭遇 429 Rate Limit，等待 5 秒後重試 (第 \${retries + 1} 次重試)...');
+            onLog?.call('⚠️ 模型 $modelName 遭遇 429 Rate Limit，等待 5 秒後重試 (第 ${retries + 1} 次重試)...');
             await Future.delayed(const Duration(seconds: 5));
             retries++;
             continue;
           }
-          onLog?.call('⚠️ 模型 \$modelName 語音生成失敗: \$e');
+          onLog?.call('⚠️ 模型 $modelName 語音生成失敗: $e');
           break;
         }
       }
@@ -145,7 +145,7 @@ class TtsService {
       if (chunkSuccess) break;
       
       if (m < topModels.length - 1) {
-        onLog?.call('🔄 自動降級，切換至備援模型: \${topModels[m + 1]}');
+        onLog?.call('🔄 自動降級，切換至備援模型: ${topModels[m + 1]}');
       }
     }
     

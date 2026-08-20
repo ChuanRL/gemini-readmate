@@ -8,6 +8,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 import '../../services/gemini_service.dart';
 import '../../services/storage_service.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'settings_screen.dart';
 
 /// 核心畫面：相機掃描 → Gemini API 朗讀
@@ -72,6 +73,7 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
   @override
   void initState() {
     super.initState();
+    _initAppInfo();
     _requestPermissions();
     _initCamera();
     
@@ -91,10 +93,26 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
   }
 
   Future<void> _requestPermissions() async {
+    final status = await Permission.manageExternalStorage.status;
+    if (!status.isGranted) {
+      _addDebugLog('⚠️ 請求所有檔案存取權限 (用於除錯儲存圖檔)...');
+      await Permission.manageExternalStorage.request();
+    }
     await [
       Permission.storage,
-      Permission.manageExternalStorage,
+      Permission.camera,
+      Permission.microphone,
     ].request();
+    _addDebugLog('✅ 權限請求完成');
+  }
+
+  Future<void> _initAppInfo() async {
+    try {
+      final info = await PackageInfo.fromPlatform();
+      _addDebugLog('📱 App 版本: v${info.version}+${info.buildNumber}');
+    } catch (e) {
+      _addDebugLog('📱 App 版本讀取失敗: $e');
+    }
   }
 
   /// 初始化相機

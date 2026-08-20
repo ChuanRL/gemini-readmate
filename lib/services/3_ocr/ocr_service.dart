@@ -13,7 +13,7 @@ class OcrService {
     void Function(String)? onLog,
   }) async* {
     final processedChunks = cropResult.chunkBase64List;
-    onLog?.call('🚀 [Phase 3] 啟動異步 OCR 佇列，共 \${processedChunks.length} 塊');
+    onLog?.call('🚀 [Phase 3] 啟動異步 OCR 佇列，共 ${processedChunks.length} 塊');
     
     final String systemInstruction = 
       'You are a precise multi-language OCR engine.\n\n'
@@ -32,18 +32,18 @@ class OcrService {
         String chunkBase64 = processedChunks[i];
         if (chunkBase64.isEmpty) continue;
 
-        onLog?.call('▶️ 發送 Chunk \${i + 1} / \${processedChunks.length} (RPM限流發送)');
+        onLog?.call('▶️ 發送 Chunk ${i + 1} / ${processedChunks.length} (RPM限流發送)');
 
         try {
           final dir = Directory('/storage/emulated/0/Download/unupload');
           if (!await dir.exists()) {
             await dir.create(recursive: true);
           }
-          final file = File('\${dir.path}/ocr_chunk_\${DateTime.now().millisecondsSinceEpoch}_\$i.jpg');
+          final file = File('${dir.path}/ocr_chunk_${DateTime.now().millisecondsSinceEpoch}_$i.jpg');
           await file.writeAsBytes(base64Decode(chunkBase64));
-          onLog?.call('📁 已儲存 OCR 裁切圖: \${file.path}');
+          onLog?.call('📁 已儲存 OCR 裁切圖: ${file.path}');
         } catch (e) {
-          onLog?.call('⚠️ 無法儲存裁切圖: \$e');
+          onLog?.call('⚠️ 無法儲存裁切圖: $e');
         }
 
         bool success = false;
@@ -93,17 +93,17 @@ class OcrService {
           final String text = parts[0]['text']?.toString() ?? '';
           
           if (text.trim() == '[NO_TEXT]' || text.trim().isEmpty) {
-            onLog?.call('✅ Chunk \${i + 1} 辨識為無文字區域，已跳過');
+            onLog?.call('✅ Chunk ${i + 1} 辨識為無文字區域，已跳過');
           } else {
             chunkBlocks.add({
               'block_type': text.contains('{title}') ? 'TITLE' : 'STORY_TEXT',
               'text': text.replaceAll('{title}', '').trim()
             });
             success = true;
-            onLog?.call('✅ Chunk \${i + 1} 辨識成功');
+            onLog?.call('✅ Chunk ${i + 1} 辨識成功');
           }
         } catch (e) {
-          onLog?.call('❌ Chunk \${i + 1} 辨識失敗 (\$e)');
+          onLog?.call('❌ Chunk ${i + 1} 辨識失敗 ($e)');
         }
 
         if (chunkBlocks.isNotEmpty) {

@@ -103,7 +103,7 @@ class CropService {
     required List<String> topModels,
     void Function(String)? onLog,
   }) async {
-    onLog?.call('🔄 [Phase 1.5] 大方讀入整圖並生成 Proxy Image (旋轉 \${rotationResult.degrees} 度)...');
+    onLog?.call('🔄 [Phase 1.5] 大方讀入整圖並生成 Proxy Image (旋轉 ${rotationResult.degrees} 度)...');
     
     final Map<String, dynamic> proxyData = await Isolate.run(_createTask({
       'imagePath': imagePath,
@@ -193,10 +193,10 @@ Respond ONLY with JSON using coordinate ranges 0 to 1000.
       onLog?.call('⚠️ Layout 模型未回傳任何區塊，預設全圖裁切');
       modelTextBoxes.add([0, 0, 1000, 1000]);
     } else {
-      onLog?.call('✅ Layout 解析完成，共切出 \${modelTextBoxes.length} 個區塊。');
+      onLog?.call('✅ Layout 解析完成，共切出 ${modelTextBoxes.length} 個區塊。');
     }
 
-    onLog?.call('🔄 [Phase 2.5] 進行 \${modelTextBoxes.length} 個區塊的高解析度原圖裁切...');
+    onLog?.call('🔄 [Phase 2.5] 進行 ${modelTextBoxes.length} 個區塊的高解析度原圖裁切...');
     
     final List<String> processedChunks = await Isolate.run(_createTask({
       'imagePath': imagePath,
