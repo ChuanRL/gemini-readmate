@@ -191,15 +191,23 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
     return wavBytes;
   }
 
+  DateTime? _scanStartTime;
+
   /// 啟動影像串流進行穩定度偵測
   void _startStabilityDetection() {
     if (_controller == null || !_controller!.value.isInitialized || _isDetecting) return;
     _isDetecting = true;
     _stableFrameCount = 0;
     _previousLuminance = null; // 這裡的 previousLuminance 將作為「基準幀 (Reference Frame)」
+    _scanStartTime = DateTime.now(); // 紀錄開始時間
 
     _controller!.startImageStream((CameraImage image) {
       if (_state != ReaderState.scanning || _isConnecting) return;
+
+      // 【新增】：給予人類 2 秒的反應時間，剛開啟或剛翻完頁的頭 2 秒絕對不要拍照
+      if (_scanStartTime != null && DateTime.now().difference(_scanStartTime!).inSeconds < 2) {
+         return;
+      }
 
       final plane = image.planes[0]; // Y-plane (亮度)
       final bytes = plane.bytes;
@@ -627,6 +635,7 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
       _chunks.clear();
       _currentPlayingIndex = -1;
       _isConnecting = false;
+      _scanStartTime = DateTime.now(); // 下一頁也給 2 秒反應時間
     });
     _startStabilityDetection(); // 重新啟動穩定度偵測
   }

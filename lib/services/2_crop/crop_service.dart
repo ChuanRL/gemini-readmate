@@ -128,7 +128,8 @@ Act as an expert OCR layout engine like Adobe Scan or Microsoft OneNote. Identif
 1. Simple Grouping: Merge headings and titles into the exact same bounding box as their corresponding body paragraphs. Keep all related text unified in one large block.
 2. Generous Boundaries: Draw spacious boxes that wrap the whole text area. Include nearby illustrations inside the box to keep the text block simple and whole.
 3. Logical Slicing: Draw distinct bounding boxes only when text is separated by distinct columns, wide gaps, or large illustrations.
-4. Reading Sequence: Order the text blocks to follow the natural reading flow. Rely on visible printed page numbers to decide the sequence, starting from the lowest page number. Ensure the logical continuity of the story.
+4. Reading Sequence: Order the text blocks to follow the natural reading flow. Rely on visible printed page numbers to decide the sequence, starting from the lowest page number.
+5. Language Agnostic: The text could be any language, orientation (horizontal/vertical), or reading direction (left-to-right, right-to-left). Adapt your layout logic to the inherent flow of the detected script.
 
 [Output Format]
 Respond ONLY with JSON using coordinate ranges 0 to 1000.
@@ -164,6 +165,7 @@ Respond ONLY with JSON using coordinate ranges 0 to 1000.
     );
 
     final text = p2Response.data['candidates'][0]['content']['parts'][0]['text'] as String;
+    onLog?.call('🔍 [DEBUG Phase 2 JSON]: $text'); // 新增 Debug 輸出
     final layoutJson = jsonDecode(text);
     final clusters = layoutJson['text_clusters'] as List<dynamic>? ?? [];
     final direction = layoutJson['layout_analysis']?['detected_language_layout'] ?? 'unknown';
@@ -194,6 +196,9 @@ Respond ONLY with JSON using coordinate ranges 0 to 1000.
       modelTextBoxes.add([0, 0, 1000, 1000]);
     } else {
       onLog?.call('✅ Layout 解析完成，共切出 ${modelTextBoxes.length} 個區塊。');
+      for (int i = 0; i < modelTextBoxes.length; i++) {
+        onLog?.call('   - Box ${i + 1}: ${modelTextBoxes[i]}');
+      }
     }
 
     onLog?.call('🔄 [Phase 2.5] 進行 ${modelTextBoxes.length} 個區塊的高解析度原圖裁切...');

@@ -41,7 +41,7 @@ class GeminiService {
 
     } catch (e) {
       onLog?.call('🚨 處理流程發生錯誤: $e');
-      yield {'isBook': false, 'text': ''};
+      yield {'isBook': false, 'error': e.toString(), 'text': ''};
     }
   }
 

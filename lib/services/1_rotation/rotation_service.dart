@@ -62,9 +62,12 @@ class RotationService {
     onLog?.call('🔄 [Phase 1] Pre-Rotation: 偵測圖片旋轉角度...');
     
     final phase1Instruction = 
-      'Analyze the orientation of the text in this image.\n'
-      '1. "rotation_needed_degrees": How many degrees CLOCKWISE (from 0 to 359) should this image be rotated so that the text becomes perfectly upright and readable? Children hold books at entirely arbitrary, irregular angles. Output the precise integer degree (e.g., 14, 45, 83, 112) based on the exact visual tilt.\n'
-      'Output JSON exactly like this: {"rotation_needed_degrees": 173}';
+      'Analyze the orientation of this book page or document.\n'
+      '1. The user took this photo top-down on a desk, so the camera\'s hardware orientation might be completely wrong. Ignore any assumptions about the image\'s current rotation.\n'
+      '2. First, determine if this image actually contains a book, document, or readable text. Set "is_document" to true if it does, false if it is just a random photo (like a face, scenery, or blank wall).\n'
+      '3. Carefully observe the characters (whether Latin, Arabic, Hebrew, vertical/horizontal Chinese, etc.), their natural baseline, and the physical page boundaries.\n'
+      '4. Determine how many degrees CLOCKWISE (from 0 to 359) this image MUST be rotated so that the text characters are standing perfectly upright on their feet and the page is naturally readable.\n'
+      'Output JSON exactly like this: {"is_document": true, "rotation_needed_degrees": 90}';
 
     int detectedRotation = 0;
     try {
@@ -88,13 +91,22 @@ class RotationService {
         onLog: onLog,
       );
       final text = p1Response.data['candidates'][0]['content']['parts'][0]['text'] as String;
+      onLog?.call('🔍 [DEBUG Phase 1 JSON]: $text'); // 新增 Debug 輸出
       final layoutJson = jsonDecode(text);
+      
+      bool isDoc = layoutJson['is_document'] ?? true;
+      if (!isDoc) {
+        throw Exception('這看起來不是圖書或文件喔！請對準書本再試一次。');
+      }
       
       detectedRotation = (layoutJson['rotation_needed_degrees'] as num?)?.toInt() ?? 0;
       detectedRotation = (detectedRotation + 360) % 360;
       
-      onLog?.call('✅ 解析完成 -> 最終旋轉 $detectedRotation 度');
+      onLog?.call('✅ 解析完成 -> 原圖大小: ${thumbData['w']}x${thumbData['h']}, 最終旋轉 $detectedRotation 度');
     } catch (e) {
+      if (e.toString().contains('這看起來不是圖書或文件喔')) {
+        rethrow; // 將非書本錯誤往上拋，讓 UI 可以顯示警告
+      }
       onLog?.call('⚠️ [Phase 1] 測量角度失敗，預設不旋轉: $e');
     }
 
