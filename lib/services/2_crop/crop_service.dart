@@ -78,8 +78,8 @@ class CropService {
        int ymaxRot = ((box[2] - modelMinY) * scaleY).toInt();
        int xmaxRot = ((box[3] - modelMinX) * scaleX).toInt();
        
-       int padY = (rotOrigH * 0.02).toInt();
-       int padX = (rotOrigW * 0.02).toInt();
+       int padY = (rotOrigH * 0.05).toInt();
+       int padX = (rotOrigW * 0.05).toInt();
        
        yminRot = (yminRot - padY).clamp(0, rotOrigH);
        xminRot = (xminRot - padX).clamp(0, rotOrigW);
@@ -130,6 +130,7 @@ Act as an expert OCR layout engine like Adobe Scan or Microsoft OneNote. Identif
 3. Logical Slicing: Draw distinct bounding boxes only when text is separated by distinct columns, wide gaps, or large illustrations.
 4. Reading Sequence: Order the text blocks to follow the natural reading flow. Rely on visible printed page numbers to decide the sequence, starting from the lowest page number.
 5. Language Agnostic: The text could be any language, orientation (horizontal/vertical), or reading direction (left-to-right, right-to-left). Adapt your layout logic to the inherent flow of the detected script.
+6. Complete Paragraphs Only: Draw bounding boxes exclusively for fully visible, complete paragraphs.
 
 [Output Format]
 Respond ONLY with JSON using coordinate ranges 0 to 1000.
