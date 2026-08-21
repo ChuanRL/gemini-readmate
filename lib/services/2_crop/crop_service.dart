@@ -78,8 +78,8 @@ class CropService {
        int ymaxRot = ((box[2] - modelMinY) * scaleY).toInt();
        int xmaxRot = ((box[3] - modelMinX) * scaleX).toInt();
        
-       int padY = (rotOrigH * 0.05).toInt();
-       int padX = (rotOrigW * 0.05).toInt();
+       int padY = (rotOrigH * 0.02).toInt();
+       int padX = (rotOrigW * 0.02).toInt();
        
        yminRot = (yminRot - padY).clamp(0, rotOrigH);
        xminRot = (xminRot - padX).clamp(0, rotOrigW);
@@ -125,11 +125,11 @@ class CropService {
 Act as an expert OCR layout engine like Adobe Scan or Microsoft OneNote. Identify all structural text blocks on this image and determine their correct reading order.
 
 [Layout Analysis Rules]
-1. Granular Slicing: Divide the text into distinct bounding boxes based on visible columns or large layout gaps.
-2. Exclude Page Numbers: Draw boxes exclusively around the main story text, leaving page numbers outside the boxes.
-3. Reading Sequence: Order the bounding boxes strictly following the natural reading flow of the detected script and page sequence.
-4. Complete Paragraphs Only: Draw bounding boxes exclusively for fully visible, complete paragraphs.
-5. Language Agnostic: Adapt your layout logic to the inherent flow of the detected script.
+1. Simple Grouping: Merge headings and titles into the exact same bounding box as their corresponding body paragraphs. Keep all related text unified in one large block.
+2. Generous Boundaries: Draw spacious boxes that wrap the whole text area. Include nearby illustrations inside the box to keep the text block simple and whole.
+3. Logical Slicing: Draw distinct bounding boxes only when text is separated by distinct columns, wide gaps, or large illustrations.
+4. Reading Sequence: Order the text blocks to follow the natural reading flow. Rely on visible printed page numbers to decide the sequence, starting from the lowest page number.
+5. Language Agnostic: The text could be any language, orientation (horizontal/vertical), or reading direction (left-to-right, right-to-left). Adapt your layout logic to the inherent flow of the detected script.
 
 [Output Format]
 Respond ONLY with JSON using coordinate ranges 0 to 1000.
