@@ -22,7 +22,7 @@ class OcrService {
       '2. Focus on extracting core sentences with larger fonts that form complete meanings to ensure a clean reading text.\n'
       '3. Wrap any titles with tags like this: {title}Title Content{title}.\n'
       '4. Output [NO_TEXT] if the image is mostly illustrations with no clear story text.\n'
-      '5. Column Layout: Read the text following the natural column order. Complete reading one entire column before proceeding to the next column.';
+      '5. Column Layout: Read the text following the natural column order. Read each structural block entirely before proceeding to the next block.';
 
     final controller = StreamController<Map<String, dynamic>>();
 
