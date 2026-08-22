@@ -126,10 +126,9 @@ Act as an expert OCR layout engine like Adobe Scan or Microsoft OneNote. Identif
 
 [Layout Analysis Rules]
 1. Simple Grouping: Merge headings and titles into the exact same bounding box as their corresponding body paragraphs. Keep all related text unified in one large block.
-2. Generous Boundaries: Draw spacious boxes that wrap the whole text area. Include nearby illustrations inside the box to keep the text block simple and whole.
-3. Logical Slicing: Draw distinct bounding boxes only when text is separated by distinct columns, wide gaps, or large illustrations.
-4. Reading Sequence: Order the text blocks to follow the natural reading flow. Rely on visible printed page numbers to decide the sequence, starting from the lowest page number.
-5. Language Agnostic: The text could be any language, orientation (horizontal/vertical), or reading direction (left-to-right, right-to-left). Adapt your layout logic to the inherent flow of the detected script.
+2. Logical Slicing: Draw distinct bounding boxes only when text is separated by distinct columns, wide gaps, or large illustrations.
+3. Reading Sequence: Order the text blocks to follow the natural reading flow. Rely on visible printed page numbers to decide the sequence, starting from the lowest page number.
+4. Language Agnostic: The text could be any language, orientation (horizontal/vertical), or reading direction (left-to-right, right-to-left). Adapt your layout logic to the inherent flow of the detected script.
 
 [Output Format]
 Respond ONLY with JSON using coordinate ranges 0 to 1000.
