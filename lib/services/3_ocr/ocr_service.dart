@@ -35,6 +35,7 @@ class OcrService {
 
         onLog?.call('▶️ 發送 Chunk ${i + 1} / ${processedChunks.length} (RPM限流發送)');
 
+        /* 
         try {
           final dir = Directory('/storage/emulated/0/Download/unupload');
           if (!await dir.exists()) {
@@ -46,6 +47,7 @@ class OcrService {
         } catch (e) {
           onLog?.call('⚠️ 無法儲存裁切圖: $e');
         }
+        */
 
         bool success = false;
         List<Map<String, dynamic>> chunkBlocks = [];
