@@ -90,6 +90,7 @@ jobs:
           
       - name: Setup Keystore
         run: |
+          cp debug.keystore android/app/debug.keystore
           cat << 'EOF' >> android/app/build.gradle.kts
           
           android {
