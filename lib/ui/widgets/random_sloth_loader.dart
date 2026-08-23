@@ -6,7 +6,8 @@ enum SlothScene { hanging, onMother, pokingApple }
 
 /// 全原生繪製的隨機小樹懶讀取動畫
 class RandomSlothLoader extends StatefulWidget {
-  const RandomSlothLoader({super.key});
+  final SlothScene? fixedScene;
+  const RandomSlothLoader({super.key, this.fixedScene});
 
   @override
   State<RandomSlothLoader> createState() => _RandomSlothLoaderState();
@@ -21,20 +22,21 @@ class _RandomSlothLoaderState extends State<RandomSlothLoader>
   @override
   void initState() {
     super.initState();
-    // 隨機決定本次渲染的場景 (0, 1, 2)
-    final randomInt = Random().nextInt(3);
-    
-    // Dart 3 Pattern Matching (Switch expressions)
-    _scene = switch (randomInt) {
-      0 => SlothScene.hanging,
-      1 => SlothScene.onMother,
-      _ => SlothScene.pokingApple,
-    };
+    if (widget.fixedScene != null) {
+      _scene = widget.fixedScene!;
+    } else {
+      final randomInt = Random().nextInt(3);
+      _scene = switch (randomInt) {
+        0 => SlothScene.hanging,
+        1 => SlothScene.onMother,
+        _ => SlothScene.pokingApple,
+      };
+    }
 
-    // 5 秒極度平滑緩慢的動畫
+    // 8 秒極度平滑緩慢的動畫，展現不斷努力伸手的過程
     _controller = AnimationController(
       vsync: this,
-      duration: const Duration(seconds: 5),
+      duration: const Duration(seconds: 8),
     );
     
     _animation = CurvedAnimation(

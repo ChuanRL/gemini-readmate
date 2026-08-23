@@ -124,9 +124,10 @@ class CropService {
 Task: Extract bounding boxes for all text blocks and sort them by correct reading sequence.
 
 [Rules]
-1. Block-Level Grouping: Group multiple columns and sentences into large, logical text blocks, such as an entire page or a distinct section separated by an illustration.
-2. Maximize Box Size: Draw the largest possible bounding boxes that encapsulate entire paragraphs. Stop expanding the box only when you hit a large illustration or a page border.
-3. Reading Sequence: Order the blocks according to the natural reading flow. You can refer to visible printed page numbers to assist in determining the sequence.
+1. Proximity Grouping: Group closely aligned text (top, bottom, left, right) into a single large text block.
+2. Separate Columns: Treat distinct vertical columns as completely separate text blocks. Keep them split.
+3. Maximize Box Size: Draw the largest possible bounding box for each distinct block or column. Stop expanding when hitting an illustration, a page border, or a column gap.
+4. Reading Sequence: Order the blocks according to the natural reading flow.
 
 [Output Format]
 Respond ONLY with JSON using coordinate ranges 0 to 1000.

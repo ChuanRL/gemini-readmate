@@ -1,0 +1,122 @@
+name: Build Easter Egg Showcase APK
+
+on:
+  push:
+    branches: [ "main", "master" ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Free Disk Space (Ubuntu)
+        uses: jlumbroso/free-disk-space@main
+        with:
+          tool-cache: false
+          android: false 
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          swap-storage: true
+
+      - uses: actions/checkout@v7
+      - name: Set up Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: 'zulu'
+          java-version: '21'
+          
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+          
+      - name: Create Platform Folders
+        run: flutter create . --platforms android --org com.chuanrl
+          
+      - name: Patch Android SDK versions and packaging
+        run: |
+          sed -i 's/compileSdk = flutter.compileSdkVersion/compileSdk = 36/' android/app/build.gradle.kts
+          sed -i '/compileSdk = 36/a \    packagingOptions { jniLibs { useLegacyPackaging = true } }' android/app/build.gradle.kts
+          sed -i 's/minSdk = flutter.minSdkVersion/minSdk = 28/' android/app/build.gradle.kts
+          sed -i 's/targetSdk = flutter.targetSdkVersion/targetSdk = 34/' android/app/build.gradle.kts
+          sed -i 's/JavaVersion.VERSION_1_8/JavaVersion.VERSION_17/g' android/app/build.gradle.kts
+          
+      - name: Add Permissions & Update App Label
+        run: |
+          cat << 'EOF' > patch_manifest.py
+          import xml.etree.ElementTree as ET
+          
+          manifest_path = "android/app/src/main/AndroidManifest.xml"
+          
+          ET.register_namespace("android", "http://schemas.android.com/apk/res/android")
+          tree = ET.parse(manifest_path)
+          root = tree.getroot()
+          
+          app = root.find("application")
+          if app is not None:
+              app.set("{http://schemas.android.com/apk/res/android}label", "彩蛋鑑賞版")
+          
+          tree.write(manifest_path, encoding="utf-8", xml_declaration=True)
+          EOF
+          python3 patch_manifest.py
+          
+      - name: Setup Keystore
+        run: |
+          cp debug.keystore android/app/debug.keystore
+          cat << 'EOF' >> android/app/build.gradle.kts
+          
+          android {
+              signingConfigs {
+                  getByName("debug") {
+                      storeFile = file("debug.keystore")
+                      storePassword = "android"
+                      keyAlias = "androiddebugkey"
+                      keyPassword = "android"
+                  }
+              }
+              buildTypes {
+                  getByName("release") {
+                      signingConfig = signingConfigs.getByName("debug")
+                  }
+                  getByName("debug") {
+                      signingConfig = signingConfigs.getByName("debug")
+                  }
+              }
+          }
+          EOF
+          
+      - name: Install Dependencies
+        run: flutter pub get
+
+      - name: Build Showcase APK
+        run: flutter build apk --release -t lib/main_showcase.dart
+        
+      - name: Rename APK
+        run: |
+          VERSION=$(grep '^version:' pubspec.yaml | awk '{print $2}' | sed 's/+/\./g')
+          APK_NAME="SlothShowcase-v${VERSION}.apk"
+          mv build/app/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/$APK_NAME
+          echo "APK_NAME=$APK_NAME" >> $GITHUB_ENV
+          echo "VERSION=$VERSION" >> $GITHUB_ENV
+          
+      - name: Upload APK
+        uses: actions/upload-artifact@v7
+        continue-on-error: true
+        with:
+          name: SlothShowcase-APK
+          path: build/app/outputs/flutter-apk/${{ env.APK_NAME }}
+          retention-days: 1
+        
+      - name: Create Release and Upload APK
+        uses: softprops/action-gh-release@v3
+        with:
+          files: build/app/outputs/flutter-apk/${{ env.APK_NAME }}
+          tag_name: showcase-v${{ env.VERSION }}
+          name: Showcase v${{ env.VERSION }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -730,6 +730,8 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
                           mainAxisAlignment: MainAxisAlignment.center,
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
+                            const SizedBox(height: 150, child: RandomSlothLoader()),
+                            const SizedBox(height: 24),
                             const Text(
                               '小樹懶正在為您準備...',
                               textAlign: TextAlign.center,
@@ -771,7 +773,7 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    SizedBox(width: 200, child: const RandomSlothLoader()),
+                    CircularProgressIndicator(color: Colors.white),
                     SizedBox(height: 16),
                     Text('正在與 Gemini 溝通...', style: TextStyle(color: Colors.white, fontSize: 18)),
                   ],
