@@ -28,13 +28,13 @@ class CropService {
     int origH = decoded.height;
     int targetW = origW;
     int targetH = origH;
-    if (origW > 1920 || origH > 1920) {
+    if (origW > 1024 || origH > 1024) {
       if (origW > origH) {
-        targetW = 1920;
-        targetH = (origH * (1920 / origW)).toInt();
+        targetW = 1024;
+        targetH = (origH * (1024 / origW)).toInt();
       } else {
-        targetH = 1920;
-        targetW = (origW * (1920 / origH)).toInt();
+        targetH = 1024;
+        targetW = (origW * (1024 / origH)).toInt();
       }
     }
     
@@ -120,14 +120,13 @@ class CropService {
 
     onLog?.call('🔄 [Phase 2] OCR Layout: 取得精細的段落資訊...');
     
-    final String phase2InstructionText = '''Task: Document Layout Analysis & Text Block Extraction
+    final String phase2InstructionText = '''Role: Expert OCR Layout Engine
+Task: Extract bounding boxes for all text blocks and sort them by correct reading sequence.
 
-Act as an expert OCR layout engine like Adobe Scan or Microsoft OneNote. Identify all structural text blocks on this image and determine their correct reading order.
-
-[Layout Analysis Rules]
-1. Bounding Box Extraction: Group text that shares similar top, bottom, left, and right boundaries into a single bounding box. Pay close attention to distinct column layouts and separate them accordingly.
-2. Reading Sequence: Order the bounding boxes to follow the natural reading flow. You can refer to visible printed page numbers to assist in determining the sequence.
-3. Language Agnostic: The text could be any language, orientation (horizontal/vertical), or reading direction (left-to-right, right-to-left). Adapt your layout logic to the inherent flow of the detected script.
+[Rules]
+1. Block-Level Grouping: Group multiple columns and sentences into large, logical text blocks, such as an entire page or a distinct section separated by an illustration.
+2. Maximize Box Size: Draw the largest possible bounding boxes that encapsulate entire paragraphs. Stop expanding the box only when you hit a large illustration or a page border.
+3. Reading Sequence: Order the blocks according to the natural reading flow. You can refer to visible printed page numbers to assist in determining the sequence.
 
 [Output Format]
 Respond ONLY with JSON using coordinate ranges 0 to 1000.
@@ -143,9 +142,11 @@ Respond ONLY with JSON using coordinate ranges 0 to 1000.
 }''';
 
     final dio = GeminiApiClient.createDio(onLog: onLog);
+    // 強制寫死使用 3.6-flash 與備援 3.5-flash，不使用外部傳入的 topModels
+    final layoutModels = ['gemini-3.6-flash', 'gemini-3.5-flash'];
     final p2Response = await GeminiApiClient.executeWithFallback(
       dio: dio,
-      topModels: topModels,
+      topModels: layoutModels,
       apiKey: apiKey,
       data: {
         "contents": [
@@ -163,7 +164,6 @@ Respond ONLY with JSON using coordinate ranges 0 to 1000.
     );
 
     final text = p2Response.data['candidates'][0]['content']['parts'][0]['text'] as String;
-    onLog?.call('🔍 [DEBUG Phase 2 JSON]: $text'); // 新增 Debug 輸出
     final layoutJson = jsonDecode(text);
     final clusters = layoutJson['text_clusters'] as List<dynamic>? ?? [];
     final direction = layoutJson['layout_analysis']?['detected_language_layout'] ?? 'unknown';

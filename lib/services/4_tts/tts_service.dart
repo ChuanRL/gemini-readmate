@@ -61,8 +61,8 @@ class TtsService {
     String chunkText = sentences.join(' ');
     if (chunkText.trim().replaceAll('.', '').replaceAll('。', '').isEmpty) return;
 
-    // Apply the user custom prompt dynamically by prepending it as an instruction.
-    final finalPrompt = "$userCustomPrompt\\n\\n$chunkText";
+    final baseInstruction = 'Act as a pure Text-to-Speech engine. Read the "Text to read" aloud exactly as written in its original language. Output only the spoken audio of the text. Style preferences: ';
+    final finalPrompt = '$baseInstruction$userCustomPrompt\\n\\nText to read:\\n$chunkText';
 
     final requestPayload = {
       "contents": [
