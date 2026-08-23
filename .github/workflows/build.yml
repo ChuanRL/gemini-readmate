@@ -41,6 +41,11 @@ jobs:
           
       - name: Patch Android SDK versions and packaging
         run: |
+          PUB_VER=$(grep '^version:' pubspec.yaml | awk '{print $2}')
+          VER_NAME=$(echo $PUB_VER | cut -d'+' -f1)
+          VER_CODE=$(echo $PUB_VER | cut -d'+' -f2)
+          FULL_VER="${VER_NAME}.${VER_CODE}"
+          sed -i "s/versionName = flutter.versionName/versionName = \"$FULL_VER\"/" android/app/build.gradle.kts
           sed -i 's/compileSdk = flutter.compileSdkVersion/compileSdk = 36/' android/app/build.gradle.kts
           sed -i '/compileSdk = 36/a \    packagingOptions { jniLibs { useLegacyPackaging = true } }' android/app/build.gradle.kts
           sed -i 's/minSdk = flutter.minSdkVersion/minSdk = 28/' android/app/build.gradle.kts
