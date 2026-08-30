@@ -635,9 +635,7 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
       
       // 恢復背景預載佇列
       StorageService.getValidApiKeys().then((keys) {
-      if (keys.isNotEmpty) _prefetchNextChunks(keys.first);
-    });
-        
+        if (keys.isNotEmpty) _prefetchNextChunks();
       });
     } else {
       await _audioPlayer.pause();

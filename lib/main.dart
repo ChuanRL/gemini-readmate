@@ -92,7 +92,8 @@ class _InitialRouteHandlerState extends State<InitialRouteHandler> {
   }
 
   Future<void> _checkApiKey() async {
-    final key = await StorageService.getApiKey();
+    final keys = await StorageService.getValidApiKeys();
+    final key = keys.isNotEmpty ? keys.first : null;
     setState(() {
       _hasKey = key != null && key.isNotEmpty;
       _isLoading = false;
