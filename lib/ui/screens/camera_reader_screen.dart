@@ -386,7 +386,7 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
 
       if (isQuotaExceeded) {
         _addDebugLog('❌ Quota Exceeded across all keys');
-        _showErrorDialog(AppLocalizations.of(context)!.api_key_quota_exhausted);
+        _showErrorDialog(AppLocalizations.of(context)!.settings_quota_exceeded);
         setState(() => _isConnecting = false);
         return;
       }
