@@ -283,7 +283,8 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
       _isDetecting = false;
     }
 
-    final apiKey = await StorageService.getApiKey();
+    final validKeys = await StorageService.getValidApiKeys();
+    final apiKey = validKeys.isNotEmpty ? validKeys.first : null;
     if (apiKey == null || apiKey.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(AppLocalizations.of(context)!.api_key_error_empty)),
@@ -307,6 +308,7 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
       final stopwatch = Stopwatch()..start();
       
       bool isBook = true;
+      bool isQuotaExceeded = false;
       List<List<Map<String, dynamic>>?> outOfOrderBlocks = [];
       int lastProcessedIndex = 0;
       bool isFirstChunk = true;
@@ -320,7 +322,7 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
       _currentPlayingIndex = -1;
       
       await for (final data in GeminiService.extractTextFromImageStream(imagePath: imagePath, 
-        apiKey: apiKey,
+        
         onLog: (msg) {
           if (mounted) {
             _addDebugLog(msg);
@@ -331,6 +333,7 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
 
         if (data['isBook'] == false) {
           isBook = false;
+          if (data['error'] == 'QUOTA_EXCEEDED') isQuotaExceeded = true;
         }
         
         if (data['blocks'] != null) {
@@ -367,7 +370,7 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
           
           // 確保順序地餵給 TTS 狀態機，避免 TTS 文字順序錯亂
           while (lastProcessedIndex < outOfOrderBlocks.length && outOfOrderBlocks[lastProcessedIndex] != null) {
-            _processNewBlocks(outOfOrderBlocks[lastProcessedIndex]!, apiKey, isLast: false);
+            _processNewBlocks(outOfOrderBlocks[lastProcessedIndex]!, isLast: false);
             lastProcessedIndex++;
           }
         }
@@ -379,7 +382,14 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
       if (!mounted) return;
 
       // 強制輸出剩餘句子
-      _processNewBlocks([], apiKey, isLast: true);
+      _processNewBlocks([], isLast: true);
+
+      if (isQuotaExceeded) {
+        _addDebugLog('❌ Quota Exceeded across all keys');
+        _showErrorDialog(AppLocalizations.of(context)!.api_key_quota_exhausted);
+        setState(() => _isConnecting = false);
+        return;
+      }
 
       if (!isBook || outOfOrderBlocks.isEmpty || outOfOrderBlocks.every((b) => b == null || b.isEmpty)) {
         _addDebugLog('判斷為非書本或無文字，終止流程');
@@ -412,7 +422,7 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
   }
 
   /// 處理新抵達的區塊，並嘗試動態送出 TTS Chunk
-  void _processNewBlocks(List<Map<String, dynamic>> newBlocks, String apiKey, {required bool isLast}) {
+  void _processNewBlocks(List<Map<String, dynamic>> newBlocks, {required bool isLast}) {
     for (int i = 0; i < newBlocks.length; i++) {
       var block = newBlocks[i];
       String text = (block['text'] as String?)?.trim() ?? '';
@@ -476,7 +486,7 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
         _chunks.add(_AudioChunk(combinedText, isEndOfBlock: isEndOfBlock));
         
         // 觸發背景下載 (它內部會自行檢查是否已經在 Fetch)
-        _prefetchNextChunks(apiKey); 
+        _prefetchNextChunks(); 
       }
       
       _currentSizeIdx++;
@@ -531,7 +541,7 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
           final stopwatch = Stopwatch()..start();
           try {
             await GeminiService.generateAudioFromBlocks(
-              apiKey: apiKey,
+              
               blocks: [
                 {
                   'block_type': chunk.isTitle ? 'TITLE' : 'STORY_TEXT',
@@ -624,8 +634,10 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
       }
       
       // 恢復背景預載佇列
-      StorageService.getApiKey().then((apiKey) {
-        if (apiKey != null) _prefetchNextChunks(apiKey);
+      StorageService.getValidApiKeys().then((keys) {
+      if (keys.isNotEmpty) _prefetchNextChunks(keys.first);
+    });
+        
       });
     } else {
       await _audioPlayer.pause();
@@ -795,11 +807,27 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
             child: Opacity(
               opacity: 0.3,
               child: GestureDetector(
-                onLongPress: () {
-                  Navigator.push(
-                    context,
-                    MaterialPageRoute(builder: (_) => const SettingsScreen()),
-                  );
+                onLongPress: () async {
+                  if (_isDetecting) {
+                    await _controller?.stopImageStream();
+                    _isDetecting = false;
+                  }
+                  await _controller?.pausePreview();
+                  
+                  if (mounted) {
+                    await Navigator.push(
+                      context,
+                      MaterialPageRoute(builder: (_) => const SettingsScreen()),
+                    );
+                  }
+                  
+                  if (mounted) {
+                    await Future.delayed(const Duration(seconds: 2));
+                    await _controller?.resumePreview();
+                    if (_state == ReaderState.scanning) {
+                      _startStabilityDetection();
+                    }
+                  }
                 },
                 child: const Icon(Icons.lock_rounded, size: 36, color: Colors.grey),
               ),

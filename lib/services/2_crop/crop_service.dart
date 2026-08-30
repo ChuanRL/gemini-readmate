@@ -99,11 +99,10 @@ class CropService {
   static Future<CropResult> performLayoutAndCrop({
     required String imagePath,
     required RotationResult rotationResult,
-    required String apiKey,
     required List<String> topModels,
     void Function(String)? onLog,
   }) async {
-    onLog?.call('🔄 [Phase 1.5] 大方讀入整圖並生成 Proxy Image (旋轉 ${rotationResult.degrees} 度)...');
+    onLog?.call('⏳ [Phase 1.5] 裁切與生成 Proxy Image (旋轉 ${rotationResult.degrees} 度)...');
     
     final Map<String, dynamic> proxyData = await Isolate.run(_createTask({
       'imagePath': imagePath,
@@ -118,7 +117,7 @@ class CropService {
       throw Exception('Phase 1.5 圖片解碼失敗');
     }
 
-    onLog?.call('🔄 [Phase 2] OCR Layout: 取得精細的段落資訊...');
+    onLog?.call('⏳ [Phase 2] OCR Layout: 取得版面資訊...');
     
     final String phase2InstructionText = '''Role: Expert OCR Layout Engine
 Task: Extract bounding boxes for all text blocks and sort them by correct reading sequence.
@@ -142,12 +141,8 @@ Respond ONLY with JSON using coordinate ranges 0 to 1000.
   ]
 }''';
 
-    final dio = GeminiApiClient.createDio(onLog: onLog);
-    final layoutModels = await GeminiApiClient.discoverLayoutModel(apiKey, onLog: onLog);
-    final p2Response = await GeminiApiClient.executeWithFallback(
-      dio: dio,
-      topModels: layoutModels,
-      apiKey: apiKey,
+    final p2Response = await GeminiApiClient.executeVisionTask(
+      topModels: topModels,
       data: {
         "contents": [
           {

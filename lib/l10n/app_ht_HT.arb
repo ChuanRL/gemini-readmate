@@ -24,5 +24,20 @@
   "settings_baseurl_title": "Sèvè Pèsonalize (Base URL)",
   "settings_baseurl_hint": "Kite l vid si w vle sèvi ak sèvè ofisyèl Google la",
   "settings_btn_save": "Sove paramèt yo",
-  "settings_btn_reenter_key": "Antre kle API a ankò"
+  "settings_api_keys_title": "Anviwònman Kle API yo (Maksimòm 5)",
+  "@settings_api_keys_title": {
+    "description": "設定頁中，API Keys 輸入區塊的標題"
+  },
+  "settings_api_key_hint_main": "Kle API 1 (Prensipal)",
+  "@settings_api_key_hint_main": {
+    "description": "設定頁中，第一個 API Key 輸入框的預設提示文字"
+  },
+  "settings_api_key_hint_backup": "Kle API {num} (Rezèv)",
+  "@settings_api_key_hint_backup": {
+    "description": "設定頁中，第2到第5個 API Key 輸入框的預設提示文字。請保留 {num} 作為數字替換變數。"
+  },
+  "settings_quota_exceeded": "Limit kota a rive, tanpri chanje oswa ajoute yon Kle API epi reesye.",
+  "@settings_quota_exceeded": {
+    "description": "當所有的 API Key 額度都用完時，顯示給使用者的嚴重錯誤警告。"
+  }
 }

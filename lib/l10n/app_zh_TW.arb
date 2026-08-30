@@ -24,5 +24,20 @@
   "settings_baseurl_title": "自訂伺服器 (Base URL)",
   "settings_baseurl_hint": "留空則使用 Google 官方伺服器",
   "settings_btn_save": "儲存設定",
-  "settings_btn_reenter_key": "重新輸入 API Key"
+  "settings_api_keys_title": "API Key 設定 (最多 5 組)",
+  "@settings_api_keys_title": {
+    "description": "設定頁中，API Keys 輸入區塊的標題"
+  },
+  "settings_api_key_hint_main": "API Key 1 (主要)",
+  "@settings_api_key_hint_main": {
+    "description": "設定頁中，第一個 API Key 輸入框的預設提示文字"
+  },
+  "settings_api_key_hint_backup": "API Key {num} (備用)",
+  "@settings_api_key_hint_backup": {
+    "description": "設定頁中，第2到第5個 API Key 輸入框的預設提示文字。請保留 {num} 作為數字替換變數。"
+  },
+  "settings_quota_exceeded": "已達配額上限，請更換或新增 API Key 後再試一次",
+  "@settings_quota_exceeded": {
+    "description": "當所有的 API Key 額度都用完時，顯示給使用者的嚴重錯誤警告。"
+  }
 }

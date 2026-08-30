@@ -24,5 +24,20 @@
   "settings_baseurl_title": "Servidor personalizado (URL base)",
   "settings_baseurl_hint": "Si lo dejas en blanco, se usará el servidor oficial de Google",
   "settings_btn_save": "Guardar ajustes",
-  "settings_btn_reenter_key": "Volver a introducir la clave de API"
+  "settings_api_keys_title": "Configuración de claves API (hasta 5)",
+  "@settings_api_keys_title": {
+    "description": "設定頁中，API Keys 輸入區塊的標題"
+  },
+  "settings_api_key_hint_main": "Clave API 1 (principal)",
+  "@settings_api_key_hint_main": {
+    "description": "設定頁中，第一個 API Key 輸入框的預設提示文字"
+  },
+  "settings_api_key_hint_backup": "Clave API {num} (secundaria)",
+  "@settings_api_key_hint_backup": {
+    "description": "設定頁中，第2到第5個 API Key 輸入框的預設提示文字。請保留 {num} 作為數字替換變數。"
+  },
+  "settings_quota_exceeded": "Se ha alcanzado el límite de cuota. Cambia o añade una clave API para volver a intentarlo.",
+  "@settings_quota_exceeded": {
+    "description": "當所有的 API Key 額度都用完時，顯示給使用者的嚴重錯誤警告。"
+  }
 }

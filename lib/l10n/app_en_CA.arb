@@ -24,5 +24,20 @@
   "settings_baseurl_title": "Custom Server (Base URL)",
   "settings_baseurl_hint": "Leave empty to use the official Google server",
   "settings_btn_save": "Save Settings",
-  "settings_btn_reenter_key": "Re-enter API Key"
+  "settings_api_keys_title": "API Key Settings (Up to 5)",
+  "@settings_api_keys_title": {
+    "description": "設定頁中，API Keys 輸入區塊的標題"
+  },
+  "settings_api_key_hint_main": "API Key 1 (Primary)",
+  "@settings_api_key_hint_main": {
+    "description": "設定頁中，第一個 API Key 輸入框的預設提示文字"
+  },
+  "settings_api_key_hint_backup": "API Key {num} (Backup)",
+  "@settings_api_key_hint_backup": {
+    "description": "設定頁中，第2到第5個 API Key 輸入框的預設提示文字。請保留 {num} 作為數字替換變數。"
+  },
+  "settings_quota_exceeded": "Quota exceeded. Please replace or add an API key and try again.",
+  "@settings_quota_exceeded": {
+    "description": "當所有的 API Key 額度都用完時，顯示給使用者的嚴重錯誤警告。"
+  }
 }

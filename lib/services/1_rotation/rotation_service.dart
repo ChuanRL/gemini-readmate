@@ -44,11 +44,10 @@ class RotationService {
 
   static Future<RotationResult> detectRotation({
     required String imagePath,
-    required String apiKey,
     required List<String> topModels,
     void Function(String)? onLog,
   }) async {
-    onLog?.call('🔄 [Phase 0] 產生輕量縮圖供角度測量...');
+    onLog?.call('⚙️ [Phase 0] 產生降析度代理圖...');
     
     final Map<String, dynamic> thumbData = await Isolate.run(_createTask({
       'imagePath': imagePath,
@@ -56,10 +55,10 @@ class RotationService {
     
     final base64Jpeg = thumbData['base64'] as String;
     if (base64Jpeg.isEmpty) {
-      throw Exception('縮圖產生失敗');
+      throw Exception('代理圖產生失敗');
     }
 
-    onLog?.call('🔄 [Phase 1] Pre-Rotation: 偵測圖片旋轉角度...');
+    onLog?.call('⏳ [Phase 1] Pre-Rotation: 畫面分析中...');
     
     final phase1Instruction = 
       'Analyze the orientation of this book page or document.\n'
@@ -71,11 +70,8 @@ class RotationService {
 
     int detectedRotation = 0;
     try {
-      final dio = GeminiApiClient.createDio(onLog: onLog);
-      final p1Response = await GeminiApiClient.executeWithFallback(
-        dio: dio,
-        topModels: ['gemini-3.5-flash-lite', ...topModels],
-        apiKey: apiKey,
+      final p1Response = await GeminiApiClient.executeVisionTask(
+        topModels: topModels,
         data: {
           "contents": [
             {

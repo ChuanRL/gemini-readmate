@@ -8,60 +8,65 @@ import '4_tts/tts_service.dart';
 
 class GeminiService {
   static Stream<Map<String, dynamic>> extractTextFromImageStream({
-    required String apiKey,
     required String imagePath,
     void Function(String)? onLog,
   }) async* {
     GeminiApiClient.resetCancelToken();
 
     try {
-      final topModels = await GeminiApiClient.discoverFlashModel(apiKey, onLog: onLog);
+      final speedModels = await GeminiApiClient.discoverSpeedModel(onLog: onLog);
+      final layoutModels = await GeminiApiClient.discoverLayoutModel(onLog: onLog);
 
       final rotationResult = await RotationService.detectRotation(
         imagePath: imagePath,
-        apiKey: apiKey,
-        topModels: topModels,
+        topModels: speedModels,
         onLog: onLog,
       );
 
       final cropResult = await CropService.performLayoutAndCrop(
         imagePath: imagePath,
         rotationResult: rotationResult,
-        apiKey: apiKey,
-        topModels: topModels,
+        topModels: layoutModels,
         onLog: onLog,
       );
 
       yield* OcrService.processCropChunks(
         cropResult: cropResult,
-        apiKey: apiKey,
-        topModels: topModels,
+        topModels: speedModels,
         onLog: onLog,
       );
 
     } catch (e) {
-      onLog?.call('🚨 處理流程發生錯誤: $e');
-      yield {'isBook': false, 'error': e.toString(), 'text': ''};
+      if (e.toString().contains('QUOTA_EXCEEDED')) {
+        yield {'isBook': false, 'error': 'QUOTA_EXCEEDED', 'text': ''};
+      } else {
+        onLog?.call('❌ 處理流程發生錯誤: $e');
+        yield {'isBook': false, 'error': e.toString(), 'text': ''};
+      }
     }
   }
 
   static Future<void> generateAudioFromBlocks({
-    required String apiKey,
     required List<Map<String, dynamic>> blocks,
     required void Function(Uint8List audioBytes, String mimeType) onAudioReceived,
     void Function(String)? onLog,
   }) async {
     try {
-      final topModels = await GeminiApiClient.discoverTTSModel(apiKey, onLog: onLog);
+      final ttsModels = await GeminiApiClient.discoverTTSModel(onLog: onLog);
       await TtsService.generateAudioFromBlocks(
-        apiKey: apiKey,
         blocks: blocks,
         onAudioReceived: onAudioReceived,
-        topModels: topModels,
+        topModels: ttsModels,
         onLog: onLog,
       );
     } catch (e) {
-      onLog?.call('🚨 TTS 流程發生錯誤: $e');
+      if (e.toString().contains('QUOTA_EXCEEDED')) {
+        onLog?.call('❌ TTS_QUOTA_EXCEEDED');
+        // We can handle this in UI, just returning or logging for now.
+      } else {
+        onLog?.call('❌ TTS 流程發生錯誤: $e');
+      }
+      rethrow;
     }
   }
 

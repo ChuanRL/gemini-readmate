@@ -24,5 +24,20 @@
   "settings_baseurl_title": "Seva Maalum (Base URL)",
   "settings_baseurl_hint": "Acha wazi ili kutumia seva rasmi ya Google",
   "settings_btn_save": "Hifadhi Mipangilio",
-  "settings_btn_reenter_key": "Weka upya API Key"
+  "settings_api_keys_title": "Mipangilio ya Funguo za API (Upeo wa 5)",
+  "@settings_api_keys_title": {
+    "description": "設定頁中，API Keys 輸入區塊的標題"
+  },
+  "settings_api_key_hint_main": "Ufunguo wa API 1 (Kuu)",
+  "@settings_api_key_hint_main": {
+    "description": "設定頁中，第一個 API Key 輸入框的預設提示文字"
+  },
+  "settings_api_key_hint_backup": "Ufunguo wa API {num} (Mbadala)",
+  "@settings_api_key_hint_backup": {
+    "description": "設定頁中，第2到第5個 API Key 輸入框的預設提示文字。請保留 {num} 作為數字替換變數。"
+  },
+  "settings_quota_exceeded": "Kikomo cha matumizi kimefikiwa, tafadhali badilisha au uongeze Ufunguo wa API na ujaribu tena",
+  "@settings_quota_exceeded": {
+    "description": "當所有的 API Key 額度都用完時，顯示給使用者的嚴重錯誤警告。"
+  }
 }

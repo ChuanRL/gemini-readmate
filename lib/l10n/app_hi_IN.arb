@@ -24,5 +24,20 @@
   "settings_baseurl_title": "कस्टम सर्वर (Base URL)",
   "settings_baseurl_hint": "आधिकारिक Google सर्वर का उपयोग करने के लिए इसे खाली छोड़ दें",
   "settings_btn_save": "सेटिंग्स सहेजें",
-  "settings_btn_reenter_key": "API Key फिर से दर्ज करें"
+  "settings_api_keys_title": "API कुंजी सेटिंग्स (अधिकतम 5)",
+  "@settings_api_keys_title": {
+    "description": "設定頁中，API Keys 輸入區塊的標題"
+  },
+  "settings_api_key_hint_main": "API कुंजी 1 (मुख्य)",
+  "@settings_api_key_hint_main": {
+    "description": "設定頁中，第一個 API Key 輸入框的預設提示文字"
+  },
+  "settings_api_key_hint_backup": "API कुंजी {num} (बैकअप)",
+  "@settings_api_key_hint_backup": {
+    "description": "設定頁中，第2到第5個 API Key 輸入框的預設提示文字。請保留 {num} 作為數字替換變數。"
+  },
+  "settings_quota_exceeded": "कोटा समाप्त हो गया है, कृपया API कुंजी बदलें या नई जोड़कर फिर से प्रयास करें।",
+  "@settings_quota_exceeded": {
+    "description": "當所有的 API Key 額度都用完時，顯示給使用者的嚴重錯誤警告。"
+  }
 }

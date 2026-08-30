@@ -23,7 +23,9 @@ class _ApiKeyScreenState extends State<ApiKeyScreen> {
       );
       return;
     }
-    await StorageService.saveApiKey(key);
+    final keys = await StorageService.getApiKeys();
+    keys[0] = key;
+    await StorageService.saveApiKeys(keys);
     if (mounted) {
       Navigator.of(context).pushReplacement(
         MaterialPageRoute(builder: (_) => const CameraReaderScreen()),

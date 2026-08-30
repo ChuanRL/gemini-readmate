@@ -1,38 +1,61 @@
+import 'dart:convert';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// 集中管理所有本地持久化儲存：API Key (加密)、Prompt、Base URL
+/// 集中管理所有本地持久化儲存：API Keys (加密)、Prompt、Base URL
 class StorageService {
-  static const _secureStorage = FlutterSecureStorage(
-    aOptions: AndroidOptions(encryptedSharedPreferences: true),
-  );
+  static const _secureStorage = FlutterSecureStorage();
   static SharedPreferences? _prefs;
 
-  static const _keyApiKey = 'gemini_api_key';
+  static const _keyApiKeys = 'gemini_api_keys_v2'; // 新的 JSON 陣列 key
   static const _keyPrompt = 'user_prompt';
   static const _keyBaseUrl = 'base_url';
 
+  // 預設的個性化 Prompt
   static const defaultPrompt =
-      '中文以台灣說話方式朗讀，英語則以英格蘭口音，語速為0.9。請用生動活潑、說故事的語氣朗讀。';
+      '中文以台灣說話方式朗讀，英語則以英格蘭口音，遇到6歲以下兒童不宜的不要朗讀，語速為0.9';
 
   /// 初始化 SharedPreferences（App 啟動時呼叫一次）
   static Future<void> init() async {
     _prefs = await SharedPreferences.getInstance();
   }
 
-  // ── API Key（加密儲存）──
-  static Future<void> saveApiKey(String key) async {
-    await _secureStorage.write(key: _keyApiKey, value: key);
+  // ── API Keys（加密儲存 JSON 陣列）──
+  static Future<void> saveApiKeys(List<String> keys) async {
+    final validKeys = keys.map((k) => k.trim()).toList();
+    await _secureStorage.write(key: _keyApiKeys, value: jsonEncode(validKeys));
   }
 
-  static Future<String?> getApiKey() async {
-    try {
-      return await _secureStorage.read(key: _keyApiKey);
-    } catch (e) {
-      // 若遇到 Keystore 錯誤，清除資料並回傳 null
-      await _secureStorage.delete(key: _keyApiKey);
-      return null;
+  /// 回傳一個絕對有 5 個元素的 List，空字串代表未填寫
+  static Future<List<String>> getApiKeys() async {
+    final str = await _secureStorage.read(key: _keyApiKeys);
+    List<String> result = ['', '', '', '', ''];
+    if (str != null && str.isNotEmpty) {
+      try {
+        final List<dynamic> decoded = jsonDecode(str);
+        for (int i = 0; i < decoded.length && i < 5; i++) {
+          result[i] = decoded[i].toString().trim();
+        }
+      } catch (e) {
+        // 舊版單一字串遷移，或解析失敗
+        result[0] = str.trim();
+      }
+    } else {
+      // 嘗試讀取舊版的單一 API Key
+      final oldKey = await _secureStorage.read(key: 'gemini_api_key');
+      if (oldKey != null && oldKey.isNotEmpty) {
+        result[0] = oldKey.trim();
+        // 讀取後馬上寫入新版格式，以利後續使用
+        await saveApiKeys(result);
+      }
     }
+    return result;
+  }
+
+  /// 取得所有**有效的** API Keys，過濾掉空字串
+  static Future<List<String>> getValidApiKeys() async {
+    final allKeys = await getApiKeys();
+    return allKeys.where((k) => k.isNotEmpty).toList();
   }
 
   // ── 個性化 Prompt ──

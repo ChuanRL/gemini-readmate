@@ -8,12 +8,11 @@ import '../dto/pipeline_dtos.dart';
 class OcrService {
   static Stream<Map<String, dynamic>> processCropChunks({
     required CropResult cropResult,
-    required String apiKey,
     required List<String> topModels,
     void Function(String)? onLog,
   }) async* {
     final processedChunks = cropResult.chunkBase64List;
-    onLog?.call('🚀 [Phase 3] 啟動異步 OCR 佇列，共 ${processedChunks.length} 塊');
+    onLog?.call('⚙️ [Phase 3] 啟動細部 OCR 提取，共 ${processedChunks.length} 塊');
     
     final String systemInstruction = 
       'You are a precise multi-language OCR engine.\n\n'
@@ -27,36 +26,19 @@ class OcrService {
     final controller = StreamController<Map<String, dynamic>>();
 
     Future<void> processChunksWithRateLimit() async {
-      final dio = GeminiApiClient.createDio(onLog: onLog);
       
       for (int i = 0; i < processedChunks.length; i++) {
         String chunkBase64 = processedChunks[i];
         if (chunkBase64.isEmpty) continue;
 
-        onLog?.call('▶️ 發送 Chunk ${i + 1} / ${processedChunks.length} (RPM限流發送)');
-
-        /* 
-        try {
-          final dir = Directory('/storage/emulated/0/Download/unupload');
-          if (!await dir.exists()) {
-            await dir.create(recursive: true);
-          }
-          final file = File('${dir.path}/ocr_chunk_${DateTime.now().millisecondsSinceEpoch}_$i.jpg');
-          await file.writeAsBytes(base64Decode(chunkBase64));
-          onLog?.call('📁 已儲存 OCR 裁切圖: ${file.path}');
-        } catch (e) {
-          onLog?.call('⚠️ 無法儲存裁切圖: $e');
-        }
-        */
+        onLog?.call('🚀 發送 Chunk ${i + 1} / ${processedChunks.length}');
 
         bool success = false;
         List<Map<String, dynamic>> chunkBlocks = [];
 
         try {
-          final response = await GeminiApiClient.executeWithFallback(
-            dio: dio,
+          final response = await GeminiApiClient.executeVisionTask(
             topModels: topModels,
-            apiKey: apiKey,
             data: {
               "system_instruction": {
                 "parts": [

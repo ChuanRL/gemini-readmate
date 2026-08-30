@@ -24,5 +24,20 @@
   "settings_baseurl_title": "কাস্টম সার্ভার (Base URL)",
   "settings_baseurl_hint": "ফাঁকা রাখলে Google-এর অফিসিয়াল সার্ভার ব্যবহৃত হবে",
   "settings_btn_save": "সেটিংস সংরক্ষণ করুন",
-  "settings_btn_reenter_key": "API Key আবার লিখুন"
+  "settings_api_keys_title": "API Key সেটিংস (সর্বোচ্চ ৫টি)",
+  "@settings_api_keys_title": {
+    "description": "設定頁中，API Keys 輸入區塊的標題"
+  },
+  "settings_api_key_hint_main": "API Key 1 (প্রধান)",
+  "@settings_api_key_hint_main": {
+    "description": "設定頁中，第一個 API Key 輸入框的預設提示文字"
+  },
+  "settings_api_key_hint_backup": "API Key {num} (ব্যাকআপ)",
+  "@settings_api_key_hint_backup": {
+    "description": "設定頁中，第2到第5個 API Key 輸入框的預設提示文字。請保留 {num} 作為數字替換變數。"
+  },
+  "settings_quota_exceeded": "কোটার সীমা শেষ হয়ে গেছে, অনুগ্রহ করে API Key পরিবর্তন করুন বা নতুন যোগ করে আবার চেষ্টা করুন",
+  "@settings_quota_exceeded": {
+    "description": "當所有的 API Key 額度都用完時，顯示給使用者的嚴重錯誤警告。"
+  }
 }
