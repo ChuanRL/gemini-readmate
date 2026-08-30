@@ -786,12 +786,12 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
           if (_isConnecting)
             Container(
               color: Colors.black45,
-              child: const Center(
+              child: Center(
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    CircularProgressIndicator(color: Colors.white),
-                    SizedBox(height: 16),
+                    const CircularProgressIndicator(color: Colors.white),
+                    const SizedBox(height: 16),
                     Text(AppLocalizations.of(context)!.camera_communicating, style: const TextStyle(color: Colors.white, fontSize: 18)),
                   ],
                 ),
