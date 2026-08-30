@@ -1,0 +1,43 @@
+{
+  "@@locale": "es",
+  "app_title": "Perezosito Lector",
+  "camera_preparing": "El perezosito se está preparando...",
+  "camera_communicating": "Hablando con Gemini...",
+  "api_key_welcome": "¡Te damos la bienvenida a Perezosito Lector!",
+  "api_key_instruction": "Si es tu primera vez, ¡introduce la clave de API de Google Gemini para conectarte! (Mantén pulsado el cuadro de texto para pegar)",
+  "api_key_hint": "Pega aquí tu clave de API de Gemini",
+  "api_key_error_empty": "Por favor, introduce una clave de API primero",
+  "api_key_btn_start": "Empezar a leer",
+  "api_key_btn_apply": "¿No tienes clave? Solicítala en Google AI Studio",
+  "api_key_copied": "Enlace copiado al portapapeles. Abre tu navegador y pégalo.",
+  "error_dialog_title": "Ha ocurrido un error",
+  "error_dialog_ok": "Entendido",
+  "error_not_a_book": "¡Parece que esto no es un libro! Por favor, enfoca el libro y vuelve a tomar la foto.",
+  "error_no_text": "No hemos detectado texto claro o está demasiado cerca del borde. ¡Ajusta el ángulo y prueba de nuevo!",
+  "error_fallback": "No se detectó texto legible",
+  "error_read_failed": "Error de lectura",
+  "settings_title": "Ajustes",
+  "settings_saved": "Ajustes guardados ✅",
+  "settings_prompt_title": "Personalización de instrucciones (Prompt)",
+  "settings_prompt_example": "El español se lee con acento de España y el inglés con acento británico, a una velocidad de 0,9. Por favor, lee con un tono vivo y de cuentacuentos.",
+  "settings_prompt_hint": "Puedes añadir indicaciones personalizadas aquí, por ejemplo: El español se lee con acento de España...",
+  "settings_baseurl_title": "Servidor personalizado (URL base)",
+  "settings_baseurl_hint": "Si lo dejas en blanco, se usará el servidor oficial de Google",
+  "settings_btn_save": "Guardar ajustes",
+  "settings_api_keys_title": "Configuración de claves API (hasta 5)",
+  "@settings_api_keys_title": {
+    "description": "設定頁中，API Keys 輸入區塊的標題"
+  },
+  "settings_api_key_hint_main": "Clave API 1 (principal)",
+  "@settings_api_key_hint_main": {
+    "description": "設定頁中，第一個 API Key 輸入框的預設提示文字"
+  },
+  "settings_api_key_hint_backup": "Clave API {num} (secundaria)",
+  "@settings_api_key_hint_backup": {
+    "description": "設定頁中，第2到第5個 API Key 輸入框的預設提示文字。請保留 {num} 作為數字替換變數。"
+  },
+  "settings_quota_exceeded": "Se ha alcanzado el límite de cuota. Cambia o añade una clave API para volver a intentarlo.",
+  "@settings_quota_exceeded": {
+    "description": "當所有的 API Key 額度都用完時，顯示給使用者的嚴重錯誤警告。"
+  }
+}

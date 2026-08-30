@@ -1,0 +1,43 @@
+{
+  "@@locale": "sw",
+  "app_title": "Sloth Mdogo wa Kusoma",
+  "camera_preparing": "Sloth mdogo anakuandalia...",
+  "camera_communicating": "Anawasiliana na Gemini...",
+  "api_key_welcome": "Karibu kwenye Sloth Mdogo wa Kusoma!",
+  "api_key_instruction": "Kwa mara yako ya kwanza, tafadhali weka API Key ya Google Gemini ili tuweze kuunganisha!\n(Bonyeza kwa muda mrefu sehemu ya kuandika ili kubandika)",
+  "api_key_hint": "Tafadhali bandika API Key ya Gemini hapa",
+  "api_key_error_empty": "Tafadhali weka API Key kwanza",
+  "api_key_btn_start": "Anza Kusoma",
+  "api_key_btn_apply": "Huna Key bado? Nenda Google AI Studio kuipata",
+  "api_key_copied": "Kiungo kimenakiliwa! Fungua kivinjari chako na ubandike",
+  "error_dialog_title": "Oi! Kuna Shida",
+  "error_dialog_ok": "Sawa",
+  "error_not_a_book": "Hiki kionekani kama kitabu, hebu kilenge vizuri kisha upige picha tena!",
+  "error_no_text": "Hatukuweza kupata maneno yoyote yaliyo wazi, au labda yako karibu sana na pembeni ya picha. Hebu ubadilishe pembe na upige picha tena!",
+  "error_fallback": "Hakuna maandishi yaliyopatikana",
+  "error_read_failed": "Imeshindikana kusoma",
+  "settings_title": "Mipangilio",
+  "settings_saved": "Mipangilio imehifadhiwa ✅",
+  "settings_prompt_title": "Mipangilio ya Maagizo ya AI",
+  "settings_prompt_example": "Kiswahili kisomwe kwa lafudhi ya Kenya/Tanzania, na Kiingereza kwa lafudhi ya Uingereza, kwa kasi ya 0.9. Tafadhali soma kwa sauti ya kuchangamka na ya kusimulia hadithi.",
+  "settings_prompt_hint": "Unaweza kuongeza maagizo yako hapa, kwa mfano: Kiswahili kisomwe kwa lafudhi ya Kenya/Tanzania...",
+  "settings_baseurl_title": "Seva Maalum (Base URL)",
+  "settings_baseurl_hint": "Acha wazi ili kutumia seva rasmi ya Google",
+  "settings_btn_save": "Hifadhi Mipangilio",
+  "settings_api_keys_title": "Mipangilio ya Funguo za API (Upeo wa 5)",
+  "@settings_api_keys_title": {
+    "description": "設定頁中，API Keys 輸入區塊的標題"
+  },
+  "settings_api_key_hint_main": "Ufunguo wa API 1 (Kuu)",
+  "@settings_api_key_hint_main": {
+    "description": "設定頁中，第一個 API Key 輸入框的預設提示文字"
+  },
+  "settings_api_key_hint_backup": "Ufunguo wa API {num} (Mbadala)",
+  "@settings_api_key_hint_backup": {
+    "description": "設定頁中，第2到第5個 API Key 輸入框的預設提示文字。請保留 {num} 作為數字替換變數。"
+  },
+  "settings_quota_exceeded": "Kikomo cha matumizi kimefikiwa, tafadhali badilisha au uongeze Ufunguo wa API na ujaribu tena",
+  "@settings_quota_exceeded": {
+    "description": "當所有的 API Key 額度都用完時，顯示給使用者的嚴重錯誤警告。"
+  }
+}

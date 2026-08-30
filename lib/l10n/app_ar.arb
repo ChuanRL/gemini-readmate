@@ -1,0 +1,43 @@
+{
+  "@@locale": "ar",
+  "app_title": "رفيق القراءة الكسلان الصغير",
+  "camera_preparing": "الكسلان الصغير يجهّز لك الصفحة الآن... 🦥",
+  "camera_communicating": "يتواصل الآن مع صديقنا جيميناي (Gemini)...",
+  "api_key_welcome": "مرحباً بك في رفيق القراءة الكسلان الصغير! 🦥",
+  "api_key_instruction": "للبدء في رحلتنا، يرجى إدخال رمز (API Key) الخاص بـ Google Gemini للاتصال!\\n(يمكنك الضغط مطولاً على المربع للصق الرمز)",
+  "api_key_hint": "يرجى لصق رمز Gemini API هنا",
+  "api_key_error_empty": "يرجى كتابة أو لصق رمز API أولاً",
+  "api_key_btn_start": "ابدأ القراءة الممتعة",
+  "api_key_btn_apply": "ليس لديك رمز؟ احصل عليه من Google AI Studio",
+  "api_key_copied": "تم نسخ الرابط! افتح المتصفح الخاص بك لتلصقه هناك",
+  "error_dialog_title": "أوه، حدث خطأ بسيط",
+  "error_dialog_ok": "حسناً",
+  "error_not_a_book": "يبدو أن هذا ليس كتاباً! يرجى توجيه الكاميرا نحو صفحة الكتاب وإعادة المحاولة 📖",
+  "error_no_text": "لم نتمكن من قراءة الكلمات بوضوح، أو ربما كانت قريبة جداً من الحواف. حاول ضبط الزاوية والتقاط الصورة مجدداً!",
+  "error_fallback": "لم نجد كلمات واضحة لقراءتها",
+  "error_read_failed": "عذراً، فشلت القراءة",
+  "settings_title": "الإعدادات",
+  "settings_saved": "تم حفظ الإعدادات بنجاح! ✅",
+  "settings_prompt_title": "تخصيص أسلوب القراءة (Prompt)",
+  "settings_prompt_example": "تُقرأ اللغة العربية باللهجة السعودية، واللغة الإنجليزية بلكنة بريطانية وبسرعة 0.9. يرجى القراءة بأسلوب حيوي ومشوق كأنك تروي قصة.",
+  "settings_prompt_hint": "يمكنك إضافة لمستك الخاصة هنا، مثل: تُقرأ العربية باللهجة السعودية...",
+  "settings_baseurl_title": "عنوان الخادم المخصص (Base URL)",
+  "settings_baseurl_hint": "اتركه فارغاً لاستخدام خادم Google الرسمي",
+  "settings_btn_save": "حفظ التغييرات",
+  "settings_api_keys_title": "إعدادات مفاتيح API (5 مفاتيح كحد أقصى)",
+  "@settings_api_keys_title": {
+    "description": "設定頁中，API Keys 輸入區塊的標題"
+  },
+  "settings_api_key_hint_main": "مفتاح API رقم 1 (الرئيسي)",
+  "@settings_api_key_hint_main": {
+    "description": "設定頁中，第一個 API Key 輸入框的預設提示文字"
+  },
+  "settings_api_key_hint_backup": "مفتاح API رقم {num} (احتياطي)",
+  "@settings_api_key_hint_backup": {
+    "description": "設定頁中，第2到第5個 API Key 輸入框的預設提示文字。請保留 {num} 作為數字替換變數。"
+  },
+  "settings_quota_exceeded": "تم تجاوز الحصة المحددة، يُرجى تغيير مفتاح API أو إضافة مفتاح جديد والمحاولة مرة أخرى.",
+  "@settings_quota_exceeded": {
+    "description": "當所有的 API Key 額度都用完時，顯示給使用者的嚴重錯誤警告。"
+  }
+}

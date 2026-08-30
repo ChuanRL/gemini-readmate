@@ -1,0 +1,43 @@
+{
+  "@@locale": "bn",
+  "app_title": "ছোট স্লথ পড়ার সাথী",
+  "camera_preparing": "ছোট স্লথ তোমার জন্য তৈরি হচ্ছে...",
+  "camera_communicating": "Gemini-র সাথে যোগাযোগ করা হচ্ছে...",
+  "api_key_welcome": "ছোট স্লথ পড়ার সাথীতে স্বাগতম!",
+  "api_key_instruction": "প্রথমবার ব্যবহারের জন্য Google Gemini-র API Key দিন। (বক্সে চেপে ধরে রাখলে পেস্ট করার অপশন আসবে)",
+  "api_key_hint": "Gemini API Key পেস্ট করুন",
+  "api_key_error_empty": "অনুগ্রহ করে আগে API Key দিন",
+  "api_key_btn_start": "পড়া শুরু করি",
+  "api_key_btn_apply": "Key নেই? Google AI Studio থেকে নিয়ে আসুন",
+  "api_key_copied": "লিঙ্কটি কপি করা হয়েছে, ব্রাউজারে গিয়ে পেস্ট করুন",
+  "error_dialog_title": "একটি সমস্যা হয়েছে",
+  "error_dialog_ok": "ঠিক আছে",
+  "error_not_a_book": "এটা তো বই মনে হচ্ছে না! চলো বইয়ের দিকে ধরে আবার ছবি তুলি।",
+  "error_no_text": "কোনো স্পষ্ট লেখা পাওয়া যায়নি। বইটা একটু সোজা করে আবার চেষ্টা করি!",
+  "error_fallback": "কোনো লেখা খুঁজে পাওয়া যায়নি",
+  "error_read_failed": "পড়তে ব্যর্থ হয়েছে",
+  "settings_title": "সেটিংস",
+  "settings_saved": "সেটিংস সংরক্ষিত হয়েছে ✅",
+  "settings_prompt_title": "ব্যক্তিগত প্রম্পট সেটিংস",
+  "settings_prompt_example": "বাংলা বাংলাদেশি উচ্চারণে পড়া হবে, আর ইংরেজি ব্রিটিশ উচ্চারণে, গতি ০.৯। অনুগ্রহ করে আনন্দদায়ক ও গল্প বলার সুরে পড়ে শোনাও।",
+  "settings_prompt_hint": "আপনি এখানে নিজের মতো নির্দেশ লিখতে পারেন, যেমন: বাংলা বাংলাদেশি উচ্চারণে পড়া হবে...",
+  "settings_baseurl_title": "কাস্টম সার্ভার (Base URL)",
+  "settings_baseurl_hint": "ফাঁকা রাখলে Google-এর অফিসিয়াল সার্ভার ব্যবহৃত হবে",
+  "settings_btn_save": "সেটিংস সংরক্ষণ করুন",
+  "settings_api_keys_title": "API Key সেটিংস (সর্বোচ্চ ৫টি)",
+  "@settings_api_keys_title": {
+    "description": "設定頁中，API Keys 輸入區塊的標題"
+  },
+  "settings_api_key_hint_main": "API Key 1 (প্রধান)",
+  "@settings_api_key_hint_main": {
+    "description": "設定頁中，第一個 API Key 輸入框的預設提示文字"
+  },
+  "settings_api_key_hint_backup": "API Key {num} (ব্যাকআপ)",
+  "@settings_api_key_hint_backup": {
+    "description": "設定頁中，第2到第5個 API Key 輸入框的預設提示文字。請保留 {num} 作為數字替換變數。"
+  },
+  "settings_quota_exceeded": "কোটার সীমা শেষ হয়ে গেছে, অনুগ্রহ করে API Key পরিবর্তন করুন বা নতুন যোগ করে আবার চেষ্টা করুন",
+  "@settings_quota_exceeded": {
+    "description": "當所有的 API Key 額度都用完時，顯示給使用者的嚴重錯誤警告。"
+  }
+}

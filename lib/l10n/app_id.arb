@@ -1,0 +1,43 @@
+{
+  "@@locale": "id",
+  "app_title": "Teman Membaca Kukang Kecil",
+  "camera_preparing": "Si Kukang Kecil sedang bersiap-siap untukmu...",
+  "camera_communicating": "Sedang berkomunikasi dengan Gemini...",
+  "api_key_welcome": "Selamat Datang di Teman Membaca Kukang Kecil",
+  "api_key_instruction": "Untuk penggunaan pertama, masukkan API Key Google Gemini agar bisa terhubung, ya! (Tekan lama pada kolom teks untuk menempelkan)",
+  "api_key_hint": "Tempel API Key Gemini di sini",
+  "api_key_error_empty": "Harap masukkan API Key terlebih dahulu, ya",
+  "api_key_btn_start": "Mulai Membaca",
+  "api_key_btn_apply": "Belum punya Key? Buka Google AI Studio untuk mendaftar",
+  "api_key_copied": "Tautan telah disalin ke papan klip. Silakan buka peramban lalu tempelkan",
+  "error_dialog_title": "Terjadi Kesalahan",
+  "error_dialog_ok": "OK",
+  "error_not_a_book": "Ini sepertinya bukan buku. Yuk, arahkan kamera ke buku dan foto lagi!",
+  "error_no_text": "Teks tidak terdeteksi atau terlalu dekat dengan tepi halaman. Coba atur posisi dan foto lagi, ya!",
+  "error_fallback": "Teks tidak terdeteksi",
+  "error_read_failed": "Gagal membaca",
+  "settings_title": "Pengaturan",
+  "settings_saved": "Pengaturan disimpan ✅",
+  "settings_prompt_title": "Pengaturan Prompt Khusus",
+  "settings_prompt_example": "Bahasa Indonesia dibacakan dengan gaya bahasa Indonesia, sedangkan bahasa Inggris dengan aksen Inggris, kecepatan bicara 0,9. Harap bacakan dengan nada yang ceria dan seperti mendongeng.",
+  "settings_prompt_hint": "Kamu bisa menambahkan instruksi khusus di sini, misalnya: Bahasa Indonesia dibacakan dengan gaya bahasa Indonesia...",
+  "settings_baseurl_title": "Server Khusus (Base URL)",
+  "settings_baseurl_hint": "Biarkan kosong untuk menggunakan server resmi Google",
+  "settings_btn_save": "Simpan Pengaturan",
+  "settings_api_keys_title": "Pengaturan API Key (Maksimal 5)",
+  "@settings_api_keys_title": {
+    "description": "設定頁中，API Keys 輸入區塊的標題"
+  },
+  "settings_api_key_hint_main": "API Key 1 (Utama)",
+  "@settings_api_key_hint_main": {
+    "description": "設定頁中，第一個 API Key 輸入框的預設提示文字"
+  },
+  "settings_api_key_hint_backup": "API Key {num} (Cadangan)",
+  "@settings_api_key_hint_backup": {
+    "description": "設定頁中，第2到第5個 API Key 輸入框的預設提示文字。請保留 {num} 作為數字替換變數。"
+  },
+  "settings_quota_exceeded": "Kuota telah mencapai batas, silakan ganti atau tambahkan API Key dan coba lagi",
+  "@settings_quota_exceeded": {
+    "description": "當所有的 API Key 額度都用完時，顯示給使用者的嚴重錯誤警告。"
+  }
+}

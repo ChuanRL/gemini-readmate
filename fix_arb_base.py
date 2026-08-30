@@ -1,5 +1,5 @@
 import os
-import shutil
+import json
 
 L10N_DIR = os.path.join("lib", "l10n")
 
@@ -10,7 +10,14 @@ for file in os.listdir(L10N_DIR):
         if len(name_parts) == 2:
             base_lang = name_parts[0]
             base_file = os.path.join(L10N_DIR, f"app_{base_lang}.arb")
-            # If base doesn't exist, create it by copying the regional one
+            # If base doesn't exist, create it by copying the regional one and updating @@locale
             if not os.path.exists(base_file):
                 print(f"Creating base locale: {base_file} from {file}")
-                shutil.copy(os.path.join(L10N_DIR, file), base_file)
+                with open(os.path.join(L10N_DIR, file), "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                
+                # Update the locale key
+                data["@@locale"] = base_lang
+                
+                with open(base_file, "w", encoding="utf-8") as f:
+                    json.dump(data, f, ensure_ascii=False, indent=2)
