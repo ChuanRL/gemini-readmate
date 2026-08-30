@@ -1,15 +1,17 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_gen/gen_l10n/app_localizations.dart';
 import '../../services/storage_service.dart';
 import 'api_key_screen.dart';
 
-class SettingsScreen extends StatefulWidget {
+class SettingsScreen extends ConsumerStatefulWidget {
   const SettingsScreen({super.key});
 
   @override
-  State<SettingsScreen> createState() => _SettingsScreenState();
+  ConsumerState<SettingsScreen> createState() => _SettingsScreenState();
 }
 
-class _SettingsScreenState extends State<SettingsScreen> {
+class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   final _promptController = TextEditingController();
   final _urlController = TextEditingController();
 
@@ -25,7 +27,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     await StorageService.saveBaseUrl(_urlController.text);
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('設定已儲存 ✅'), duration: Duration(seconds: 1)),
+        SnackBar(content: Text(AppLocalizations.of(context)!.settings_saved), duration: const Duration(seconds: 1)),
       );
       Navigator.pop(context);
     }
@@ -43,9 +45,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context)!;
     return Scaffold(
       appBar: AppBar(
-        title: const Text('設定'),
+        title: Text(l10n.settings_title),
         backgroundColor: const Color(0xFFF9F5F0),
         foregroundColor: Colors.brown,
       ),
@@ -54,13 +57,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
         padding: const EdgeInsets.all(24),
         children: [
           // ── 個性化 Prompt ──
-          const Text('個性化 Prompt 設定',
-              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18, color: Colors.brown)),
+          Text(l10n.settings_prompt_title,
+              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18, color: Colors.brown)),
           const SizedBox(height: 8),
-          const Text(
-            '您可以在此加入客製化指令，例如：中文以台灣說話方式朗讀，'
-            '英語則以英格蘭口音，語速為0.9。請用生動活潑、說故事的語氣朗讀。',
-            style: TextStyle(color: Colors.black54),
+          Text(
+            l10n.settings_prompt_example,
+            style: const TextStyle(color: Colors.black54),
           ),
           const SizedBox(height: 8),
           TextField(
@@ -73,13 +75,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 borderRadius: BorderRadius.circular(12),
                 borderSide: BorderSide.none,
               ),
+              hintText: l10n.settings_prompt_hint,
             ),
           ),
           const SizedBox(height: 24),
 
           // ── 自訂伺服器 ──
-          const Text('自訂伺服器 (Base URL)',
-              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18, color: Colors.brown)),
+          Text(l10n.settings_baseurl_title,
+              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18, color: Colors.brown)),
           const SizedBox(height: 8),
           TextField(
             controller: _urlController,
@@ -90,7 +93,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 borderRadius: BorderRadius.circular(12),
                 borderSide: BorderSide.none,
               ),
-              hintText: '留空則使用 Google 官方伺服器',
+              hintText: l10n.settings_baseurl_hint,
             ),
           ),
           const SizedBox(height: 32),
@@ -104,14 +107,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
               foregroundColor: Colors.white,
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
             ),
-            child: const Text('儲存設定', style: TextStyle(fontSize: 18)),
+            child: Text(l10n.settings_btn_save, style: const TextStyle(fontSize: 18)),
           ),
           const SizedBox(height: 24),
 
           // ── 重設 API Key ──
           TextButton(
             onPressed: _resetApiKey,
-            child: const Text('重新輸入 API Key', style: TextStyle(color: Colors.red, fontSize: 16)),
+            child: Text(l10n.settings_btn_reenter_key, style: const TextStyle(color: Colors.red, fontSize: 16)),
           ),
         ],
       ),

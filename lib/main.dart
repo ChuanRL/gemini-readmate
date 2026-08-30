@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:package_info_plus/package_info_plus.dart';
+import 'package:flutter_gen/gen_l10n/app_localizations.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'ui/screens/api_key_screen.dart';
 import 'ui/screens/camera_reader_screen.dart';
 import 'services/storage_service.dart';
@@ -23,8 +25,10 @@ class GeminiReadMateApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: '小樹懶伴讀',
+      onGenerateTitle: (context) => AppLocalizations.of(context)?.app_title ?? '小樹懶伴讀',
       debugShowCheckedModeBanner: false,
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
       theme: ThemeData(
         colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFFE8D5C4)), // 溫暖柔軟的色調
         useMaterial3: true,

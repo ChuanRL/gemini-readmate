@@ -1,0 +1,1197 @@
+[
+  {
+    "file": "lib\\main.dart",
+    "line": 10,
+    "text": "await StorageService.init(); // 初始化本地儲存"
+  },
+  {
+    "file": "lib\\main.dart",
+    "line": 12,
+    "text": "// 讀取版本號，用於自訂美觀的橫幅"
+  },
+  {
+    "file": "lib\\main.dart",
+    "line": 26,
+    "text": "title: '小樹懶伴讀',"
+  },
+  {
+    "file": "lib\\main.dart",
+    "line": 29,
+    "text": "colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFFE8D5C4)), // 溫暖柔軟的色調"
+  },
+  {
+    "file": "lib\\main.dart",
+    "line": 103,
+    "text": "// 若有 API Key，進入主相機畫面；否則進入 API Key 輸入畫面"
+  },
+  {
+    "file": "lib\\main_showcase.dart",
+    "line": 17,
+    "text": "backgroundColor: Colors.white, // 純淨背景"
+  },
+  {
+    "file": "lib\\main_showcase.dart",
+    "line": 19,
+    "text": "title: const Text('小樹懶彩蛋鑑賞', style: TextStyle(color: Colors.white)),"
+  },
+  {
+    "file": "lib\\main_showcase.dart",
+    "line": 28,
+    "text": "const Text('場景 0：樹枝懸掛 (Hanging)', style: TextStyle(fontSize: 18, color: Colors.brown, fontWeight: FontWeight.bold)),"
+  },
+  {
+    "file": "lib\\main_showcase.dart",
+    "line": 43,
+    "text": "const Text('場景 1：媽媽背上 (On Mother)', style: TextStyle(fontSize: 18, color: Colors.brown, fontWeight: FontWeight.bold)),"
+  },
+  {
+    "file": "lib\\main_showcase.dart",
+    "line": 58,
+    "text": "const Text('場景 2：蘋果撥弄 (Poking Apple)', style: TextStyle(fontSize: 18, color: Colors.brown, fontWeight: FontWeight.bold)),"
+  },
+  {
+    "file": "lib\\services\\gemini_service.dart",
+    "line": 43,
+    "text": "onLog?.call('🚨 處理流程發生錯誤: $e');"
+  },
+  {
+    "file": "lib\\services\\gemini_service.dart",
+    "line": 64,
+    "text": "onLog?.call('🚨 TTS 流程發生錯誤: $e');"
+  },
+  {
+    "file": "lib\\services\\model_selector_service.dart",
+    "line": 4,
+    "text": "// 1. 致命地雷黑名單 (絕對禁止進入候選池)"
+  },
+  {
+    "file": "lib\\services\\model_selector_service.dart",
+    "line": 6,
+    "text": "'image', 'imagen', 'veo', // 圖像生成模型 (防 429)"
+  },
+  {
+    "file": "lib\\services\\model_selector_service.dart",
+    "line": 7,
+    "text": "'8b', 'nano',             // 輕量化剪枝模型 (防 OCR 幻覺)"
+  },
+  {
+    "file": "lib\\services\\model_selector_service.dart",
+    "line": 8,
+    "text": "'embed', 'thinking', 'robotics' // 特殊用途模型"
+  },
+  {
+    "file": "lib\\services\\model_selector_service.dart",
+    "line": 11,
+    "text": "/// 解析模型版本號 (例: models/gemini-3.6-flash -> 3.6)"
+  },
+  {
+    "file": "lib\\services\\model_selector_service.dart",
+    "line": 21,
+    "text": "/// 第一階段：黑名單與基礎能力硬過濾"
+  },
+  {
+    "file": "lib\\services\\model_selector_service.dart",
+    "line": 26,
+    "text": "// 必須支援內容生成"
+  },
+  {
+    "file": "lib\\services\\model_selector_service.dart",
+    "line": 29,
+    "text": "// 嚴格比對黑名單"
+  },
+  {
+    "file": "lib\\services\\model_selector_service.dart",
+    "line": 36,
+    "text": "/// 階段二 & 三：OCR 視覺任務評分算式"
+  },
+  {
+    "file": "lib\\services\\model_selector_service.dart",
+    "line": 42,
+    "text": "// 將版本號權重放大 (3.6 -> 3600)"
+  },
+  {
+    "file": "lib\\services\\model_selector_service.dart",
+    "line": 45,
+    "text": "// 根據您的指示：Lite 模型因為「能力受限」，反而不容易根據殘缺的紙張邊緣腦補故事！"
+  },
+  {
+    "file": "lib\\services\\model_selector_service.dart",
+    "line": 46,
+    "text": "// 算式設定：Flash 基礎加 100 分，Lite 額外重賞 600 分。"
+  },
+  {
+    "file": "lib\\services\\model_selector_service.dart",
+    "line": 50,
+    "text": "if (name.contains('pro')) score -= 5000.0;   // 【絕對防護】Pro 重扣分，保護免費配額"
+  },
+  {
+    "file": "lib\\services\\model_selector_service.dart",
+    "line": 51,
+    "text": "if (name.contains('tts')) score -= 5000.0;   // 排除純語音模型"
+  },
+  {
+    "file": "lib\\services\\model_selector_service.dart",
+    "line": 53,
+    "text": "// 扣分機制：讓 3.5-flash 大於 3.1-flash-lite-preview，以防預覽版無預警被關閉"
+  },
+  {
+    "file": "lib\\services\\model_selector_service.dart",
+    "line": 55,
+    "text": "score -= 300.0; // 加大扣分幅度，讓 preview 模型往後退"
+  },
+  {
+    "file": "lib\\services\\model_selector_service.dart",
+    "line": 61,
+    "text": "/// 階段二 & 三：TTS 語音任務評分算式"
+  },
+  {
+    "file": "lib\\services\\model_selector_service.dart",
+    "line": 67,
+    "text": "// 嚴格依照指示：只留下帶有 tts 的模型，不要管其他"
+  },
+  {
+    "file": "lib\\services\\model_selector_service.dart",
+    "line": 70,
+    "text": "// 單純以版本新舊來排序 (例如 3.1 -> 3.1, 4.0 -> 4.0)"
+  },
+  {
+    "file": "lib\\services\\model_selector_service.dart",
+    "line": 71,
+    "text": "// 以保留未來出現更優模型的擴充彈性，延長 APP 壽命"
+  },
+  {
+    "file": "lib\\services\\model_selector_service.dart",
+    "line": 74,
+    "text": "// 在相同版本號的情況下，正式版稍微優先於預覽版"
+  },
+  {
+    "file": "lib\\services\\model_selector_service.dart",
+    "line": 87,
+    "text": "// 嚴格排除非文字處理模型"
+  },
+  {
+    "file": "lib\\services\\model_selector_service.dart",
+    "line": 96,
+    "text": "// 1. 世代絕對優勢 (例如 3.x 起步就有 300 萬分)"
+  },
+  {
+    "file": "lib\\services\\model_selector_service.dart",
+    "line": 99,
+    "text": "// 2. 家族優先級：Flash (+50萬) > Pro (+30萬) > Flash-lite (+10萬)"
+  },
+  {
+    "file": "lib\\services\\model_selector_service.dart",
+    "line": 108,
+    "text": "// 3. 次版號加分 (例如 3.6 比 3.5 多 1000 分)"
+  },
+  {
+    "file": "lib\\services\\model_selector_service.dart",
+    "line": 111,
+    "text": "// 4. preview 稍微扣分，作為相同型號時的 fallback (-300)"
+  },
+  {
+    "file": "lib\\services\\model_selector_service.dart",
+    "line": 116,
+    "text": "// 5. 「降一版適配」：如果是所有可用模型中最高的版本，給予兩百萬分的巨大懲罰，讓它自動退居備位"
+  },
+  {
+    "file": "lib\\services\\model_selector_service.dart",
+    "line": 125,
+    "text": "if (models.isEmpty) throw Exception('模型名單為空');"
+  },
+  {
+    "file": "lib\\services\\model_selector_service.dart",
+    "line": 162,
+    "text": "throw Exception('無可用 Layout 模型');"
+  },
+  {
+    "file": "lib\\services\\model_selector_service.dart",
+    "line": 165,
+    "text": "/// 動態決定最佳模型 (回傳 Top 3 作為備援)"
+  },
+  {
+    "file": "lib\\services\\model_selector_service.dart",
+    "line": 167,
+    "text": "if (models.isEmpty) throw Exception('模型名單為空');"
+  },
+  {
+    "file": "lib\\services\\model_selector_service.dart",
+    "line": 180,
+    "text": "// 依分數高低排序"
+  },
+  {
+    "file": "lib\\services\\model_selector_service.dart",
+    "line": 184,
+    "text": "// 取前三名"
+  },
+  {
+    "file": "lib\\services\\model_selector_service.dart",
+    "line": 197,
+    "text": "throw Exception('無可用模型');"
+  },
+  {
+    "file": "lib\\services\\storage_service.dart",
+    "line": 4,
+    "text": "/// 集中管理所有本地持久化儲存：API Key (加密)、Prompt、Base URL"
+  },
+  {
+    "file": "lib\\services\\storage_service.dart",
+    "line": 16,
+    "text": "'中文以台灣說話方式朗讀，英語則以英格蘭口音，語速為0.9。請用生動活潑、說故事的語氣朗讀。';"
+  },
+  {
+    "file": "lib\\services\\storage_service.dart",
+    "line": 18,
+    "text": "/// 初始化 SharedPreferences（App 啟動時呼叫一次）"
+  },
+  {
+    "file": "lib\\services\\storage_service.dart",
+    "line": 23,
+    "text": "// ── API Key（加密儲存）──"
+  },
+  {
+    "file": "lib\\services\\storage_service.dart",
+    "line": 32,
+    "text": "// 若遇到 Keystore 錯誤，清除資料並回傳 null"
+  },
+  {
+    "file": "lib\\services\\storage_service.dart",
+    "line": 38,
+    "text": "// ── 個性化 Prompt ──"
+  },
+  {
+    "file": "lib\\services\\storage_service.dart",
+    "line": 47,
+    "text": "// ── Base URL（自訂伺服器）──"
+  },
+  {
+    "file": "lib\\services\\1_rotation\\rotation_service.dart",
+    "line": 51,
+    "text": "onLog?.call('🔄 [Phase 0] 產生輕量縮圖供角度測量...');"
+  },
+  {
+    "file": "lib\\services\\1_rotation\\rotation_service.dart",
+    "line": 59,
+    "text": "throw Exception('縮圖產生失敗');"
+  },
+  {
+    "file": "lib\\services\\1_rotation\\rotation_service.dart",
+    "line": 62,
+    "text": "onLog?.call('🔄 [Phase 1] Pre-Rotation: 偵測圖片旋轉角度...');"
+  },
+  {
+    "file": "lib\\services\\1_rotation\\rotation_service.dart",
+    "line": 94,
+    "text": "onLog?.call('🔍 [DEBUG Phase 1 JSON]: $text'); // 新增 Debug 輸出"
+  },
+  {
+    "file": "lib\\services\\1_rotation\\rotation_service.dart",
+    "line": 99,
+    "text": "throw Exception('這看起來不是圖書或文件喔！請對準書本再試一次。');"
+  },
+  {
+    "file": "lib\\services\\1_rotation\\rotation_service.dart",
+    "line": 105,
+    "text": "onLog?.call('✅ 解析完成 -> 原圖大小: ${thumbData['w']}x${thumbData['h']}, 最終旋轉 $detectedRotation 度');"
+  },
+  {
+    "file": "lib\\services\\1_rotation\\rotation_service.dart",
+    "line": 107,
+    "text": "if (e.toString().contains('這看起來不是圖書或文件喔')) {"
+  },
+  {
+    "file": "lib\\services\\1_rotation\\rotation_service.dart",
+    "line": 108,
+    "text": "rethrow; // 將非書本錯誤往上拋，讓 UI 可以顯示警告"
+  },
+  {
+    "file": "lib\\services\\1_rotation\\rotation_service.dart",
+    "line": 110,
+    "text": "onLog?.call('⚠️ [Phase 1] 測量角度失敗，預設不旋轉: $e');"
+  },
+  {
+    "file": "lib\\services\\2_crop\\crop_service.dart",
+    "line": 106,
+    "text": "onLog?.call('🔄 [Phase 1.5] 大方讀入整圖並生成 Proxy Image (旋轉 ${rotationResult.degrees} 度)...');"
+  },
+  {
+    "file": "lib\\services\\2_crop\\crop_service.dart",
+    "line": 118,
+    "text": "throw Exception('Phase 1.5 圖片解碼失敗');"
+  },
+  {
+    "file": "lib\\services\\2_crop\\crop_service.dart",
+    "line": 121,
+    "text": "onLog?.call('🔄 [Phase 2] OCR Layout: 取得精細的段落資訊...');"
+  },
+  {
+    "file": "lib\\services\\2_crop\\crop_service.dart",
+    "line": 193,
+    "text": "onLog?.call('⚠️ Layout 模型未回傳任何區塊，預設全圖裁切');"
+  },
+  {
+    "file": "lib\\services\\2_crop\\crop_service.dart",
+    "line": 196,
+    "text": "onLog?.call('✅ Layout 解析完成，共切出 ${modelTextBoxes.length} 個區塊。');"
+  },
+  {
+    "file": "lib\\services\\2_crop\\crop_service.dart",
+    "line": 202,
+    "text": "onLog?.call('🔄 [Phase 2.5] 進行 ${modelTextBoxes.length} 個區塊的高解析度原圖裁切...');"
+  },
+  {
+    "file": "lib\\services\\2_crop\\crop_service.dart",
+    "line": 213,
+    "text": "throw Exception('Phase 2.5 裁切失敗');"
+  },
+  {
+    "file": "lib\\services\\3_ocr\\ocr_service.dart",
+    "line": 16,
+    "text": "onLog?.call('🚀 [Phase 3] 啟動異步 OCR 佇列，共 ${processedChunks.length} 塊');"
+  },
+  {
+    "file": "lib\\services\\3_ocr\\ocr_service.dart",
+    "line": 36,
+    "text": "onLog?.call('▶️ 發送 Chunk ${i + 1} / ${processedChunks.length} (RPM限流發送)');"
+  },
+  {
+    "file": "lib\\services\\3_ocr\\ocr_service.dart",
+    "line": 46,
+    "text": "onLog?.call('📁 已儲存 OCR 裁切圖: ${file.path}');"
+  },
+  {
+    "file": "lib\\services\\3_ocr\\ocr_service.dart",
+    "line": 48,
+    "text": "onLog?.call('⚠️ 無法儲存裁切圖: $e');"
+  },
+  {
+    "file": "lib\\services\\3_ocr\\ocr_service.dart",
+    "line": 86,
+    "text": "throw Exception('API 沒有回傳 candidates 陣列，可能是模型拒絕回答或結構異常');"
+  },
+  {
+    "file": "lib\\services\\3_ocr\\ocr_service.dart",
+    "line": 90,
+    "text": "throw Exception('API 回傳的 candidates 缺乏 content');"
+  },
+  {
+    "file": "lib\\services\\3_ocr\\ocr_service.dart",
+    "line": 94,
+    "text": "throw Exception('API 回傳的 content 缺乏 parts');"
+  },
+  {
+    "file": "lib\\services\\3_ocr\\ocr_service.dart",
+    "line": 99,
+    "text": "onLog?.call('✅ Chunk ${i + 1} 辨識為無文字區域，已跳過');"
+  },
+  {
+    "file": "lib\\services\\3_ocr\\ocr_service.dart",
+    "line": 106,
+    "text": "onLog?.call('✅ Chunk ${i + 1} 辨識成功');"
+  },
+  {
+    "file": "lib\\services\\3_ocr\\ocr_service.dart",
+    "line": 109,
+    "text": "onLog?.call('❌ Chunk ${i + 1} 辨識失敗 ($e)');"
+  },
+  {
+    "file": "lib\\services\\3_ocr\\ocr_service.dart",
+    "line": 122,
+    "text": "onLog?.call('⏳ 等待 4.1 秒以符合 15 RPM 限制...');"
+  },
+  {
+    "file": "lib\\services\\4_tts\\tts_service.dart",
+    "line": 90,
+    "text": "onLog?.call('🔊 [TTS 請求] 正在使用模型 $modelName 朗讀: \"$previewText\"');"
+  },
+  {
+    "file": "lib\\services\\4_tts\\tts_service.dart",
+    "line": 102,
+    "text": "if (candidates == null || candidates.isEmpty) throw Exception('API 回傳格式錯誤 (candidates 為空)');"
+  },
+  {
+    "file": "lib\\services\\4_tts\\tts_service.dart",
+    "line": 107,
+    "text": "throw Exception('被 API 拒絕生成 (FinishReason: $finishReason)');"
+  },
+  {
+    "file": "lib\\services\\4_tts\\tts_service.dart",
+    "line": 111,
+    "text": "if (parts == null || parts.isEmpty) throw Exception('API 回傳格式錯誤 (parts 為空)');"
+  },
+  {
+    "file": "lib\\services\\4_tts\\tts_service.dart",
+    "line": 127,
+    "text": "throw Exception('API 沒有回傳音訊，可能是回傳了純文字。');"
+  },
+  {
+    "file": "lib\\services\\4_tts\\tts_service.dart",
+    "line": 135,
+    "text": "onLog?.call('⚠️ 模型 $modelName 遭遇 429 Rate Limit，等待 5 秒後重試 (第 ${retries + 1} 次重試)...');"
+  },
+  {
+    "file": "lib\\services\\4_tts\\tts_service.dart",
+    "line": 140,
+    "text": "onLog?.call('⚠️ 模型 $modelName 語音生成失敗: $e');"
+  },
+  {
+    "file": "lib\\services\\4_tts\\tts_service.dart",
+    "line": 148,
+    "text": "onLog?.call('🔄 自動降級，切換至備援模型: ${topModels[m + 1]}');"
+  },
+  {
+    "file": "lib\\services\\4_tts\\tts_service.dart",
+    "line": 153,
+    "text": "onLog?.call('❌ TTS 所有可用模型皆失敗');"
+  },
+  {
+    "file": "lib\\services\\core\\gemini_api_client.dart",
+    "line": 76,
+    "text": "onLog?.call('🚨 API Key 格式錯誤或已被撤銷');"
+  },
+  {
+    "file": "lib\\services\\core\\gemini_api_client.dart",
+    "line": 84,
+    "text": "onLog?.call('🔍 [Cache] 沿用 OCR 模型: ${_cachedModel!.first}');"
+  },
+  {
+    "file": "lib\\services\\core\\gemini_api_client.dart",
+    "line": 90,
+    "text": "onLog?.call('🔍 驗證 API Key (${i+1}/3)...');"
+  },
+  {
+    "file": "lib\\services\\core\\gemini_api_client.dart",
+    "line": 97,
+    "text": "final msg = '無法與模型溝通，請檢查 API Key 是否正確且具有權限。';"
+  },
+  {
+    "file": "lib\\services\\core\\gemini_api_client.dart",
+    "line": 111,
+    "text": "throw Exception('無法取得模型: $e');"
+  },
+  {
+    "file": "lib\\services\\core\\gemini_api_client.dart",
+    "line": 117,
+    "text": "onLog?.call('🔍 [Cache] 沿用 Layout 模型: ${_cachedLayoutModel!.first}');"
+  },
+  {
+    "file": "lib\\services\\core\\gemini_api_client.dart",
+    "line": 130,
+    "text": "throw Exception('無法取得 Layout 模型: $e');"
+  },
+  {
+    "file": "lib\\services\\core\\gemini_api_client.dart",
+    "line": 136,
+    "text": "onLog?.call('🔍 [Cache] 沿用 TTS 模型: ${_cachedTtsModel!.first}');"
+  },
+  {
+    "file": "lib\\services\\core\\gemini_api_client.dart",
+    "line": 142,
+    "text": "onLog?.call('🔍 驗證 API Key (TTS) (${i+1}/3)...');"
+  },
+  {
+    "file": "lib\\services\\core\\gemini_api_client.dart",
+    "line": 149,
+    "text": "final msg = '無法與 TTS 模型溝通，請檢查 API Key 是否正確且具有權限。';"
+  },
+  {
+    "file": "lib\\services\\core\\gemini_api_client.dart",
+    "line": 160,
+    "text": "// 將專案指定的 TTS 模型注入清單中參與評分 (防範 API 未公開預覽版)"
+  },
+  {
+    "file": "lib\\services\\core\\gemini_api_client.dart",
+    "line": 169,
+    "text": "onLog?.call('⚠️ 模型清單獲取異常 ($e)，啟用安全備援: $fallback');"
+  },
+  {
+    "file": "lib\\services\\core\\gemini_api_client.dart",
+    "line": 195,
+    "text": "onLog?.call('⚠️ 模型 $modelName 遭遇 ${isServerError ? '503 Server Error' : '429 Rate Limit'}，等待 4 秒後重試 (第 ${retries + 1} 次)...');"
+  },
+  {
+    "file": "lib\\services\\core\\gemini_api_client.dart",
+    "line": 200,
+    "text": "onLog?.call('⚠️ 核心模型 $modelName 失敗 (嘗試 $retries 次): $e');"
+  },
+  {
+    "file": "lib\\services\\core\\gemini_api_client.dart",
+    "line": 205,
+    "text": "onLog?.call('🔄 自動降級切換至備援模型 ${topModels[i + 1]}...');"
+  },
+  {
+    "file": "lib\\services\\core\\gemini_api_client.dart",
+    "line": 208,
+    "text": "throw Exception('所有可用模型皆無法完成請求');"
+  },
+  {
+    "file": "lib\\ui\\screens\\api_key_screen.dart",
+    "line": 6,
+    "text": "/// 初次啟動時的 API Key 輸入畫面"
+  },
+  {
+    "file": "lib\\ui\\screens\\api_key_screen.dart",
+    "line": 22,
+    "text": "const SnackBar(content: Text('請先輸入 API Key')),"
+  },
+  {
+    "file": "lib\\ui\\screens\\api_key_screen.dart",
+    "line": 35,
+    "text": "// 2026.08 目前 Google AI Studio 申請 API Key 的網址"
+  },
+  {
+    "file": "lib\\ui\\screens\\api_key_screen.dart",
+    "line": 40,
+    "text": "const SnackBar(content: Text('網址已複製到剪貼簿，請開啟瀏覽器貼上')),"
+  },
+  {
+    "file": "lib\\ui\\screens\\api_key_screen.dart",
+    "line": 57,
+    "text": "// 小樹懶 icon"
+  },
+  {
+    "file": "lib\\ui\\screens\\api_key_screen.dart",
+    "line": 61,
+    "text": "'歡迎使用小樹懶伴讀',"
+  },
+  {
+    "file": "lib\\ui\\screens\\api_key_screen.dart",
+    "line": 67,
+    "text": "'第一次使用，請輸入 Google Gemini 的 API Key 才能連線喔！\\n'"
+  },
+  {
+    "file": "lib\\ui\\screens\\api_key_screen.dart",
+    "line": 68,
+    "text": "'(長按輸入框可以貼上)',"
+  },
+  {
+    "file": "lib\\ui\\screens\\api_key_screen.dart",
+    "line": 74,
+    "text": "// API Key 輸入框（支援貼上、可切換顯示）"
+  },
+  {
+    "file": "lib\\ui\\screens\\api_key_screen.dart",
+    "line": 78,
+    "text": "enableInteractiveSelection: true, // 確保可以長按貼上"
+  },
+  {
+    "file": "lib\\ui\\screens\\api_key_screen.dart",
+    "line": 80,
+    "text": "labelText: '請貼上 Gemini API Key',"
+  },
+  {
+    "file": "lib\\ui\\screens\\api_key_screen.dart",
+    "line": 95,
+    "text": "// 開始閱讀"
+  },
+  {
+    "file": "lib\\ui\\screens\\api_key_screen.dart",
+    "line": 104,
+    "text": "child: const Text('開始閱讀', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),"
+  },
+  {
+    "file": "lib\\ui\\screens\\api_key_screen.dart",
+    "line": 108,
+    "text": "// 申請 API Key 的按鈕"
+  },
+  {
+    "file": "lib\\ui\\screens\\api_key_screen.dart",
+    "line": 112,
+    "text": "label: const Text('還沒有 Key？前往 Google AI Studio 申請'),"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 14,
+    "text": "/// 核心畫面：相機掃描 → Gemini API 朗讀"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 15,
+    "text": "/// UI 狀態機：掃描中 → 朗讀中 → 已暫停 → 下一頁"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 42,
+    "text": "String _debugLogs = ''; // 用於顯示除錯訊息"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 45,
+    "text": "// 播放佇列與狀態"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 58,
+    "text": "// 影像穩定度偵測相關變數"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 62,
+    "text": "static const int _stabilityThreshold = 15; // 容忍的像素平均差異 (越低越嚴格)"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 63,
+    "text": "static const int _requiredStableFrames = 15; // 約 1.5 ~ 2.5 秒的穩定幀數"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 65,
+    "text": "// --- 流水線 TTS 狀態機變數 ---"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 70,
+    "text": "// 滑動視窗 (Sliding Window) 控速防護"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 80,
+    "text": "// 監聽播放完成事件，自動播放下一句"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 86,
+    "text": "_addDebugLog('💤 標題播畢，暫停 0.8 秒換氣...');"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 98,
+    "text": "_addDebugLog('⚠️ 請求所有檔案存取權限 (用於除錯儲存圖檔)...');"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 105,
+    "text": "_addDebugLog('✅ 權限請求完成');"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 111,
+    "text": "_addDebugLog('📱 App 版本: v${info.version}+${info.buildNumber}');"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 113,
+    "text": "_addDebugLog('📱 App 版本讀取失敗: $e');"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 117,
+    "text": "/// 初始化相機"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 126,
+    "text": "imageFormatGroup: ImageFormatGroup.yuv420, // Android 預設，利於提取亮度"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 136,
+    "text": "/// 顯示詳細錯誤對話框 (支援文字選取複製)"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 141,
+    "text": "barrierDismissible: false, // 強制使用者點擊按鈕，避免誤觸關閉"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 143,
+    "text": "title: const Text('發生錯誤'),"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 150,
+    "text": "_state = ReaderState.scanning; // 強制切回相機模式"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 155,
+    "text": "// 給予人類 3 秒的絕對安全期 (發呆/舉起手)，"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 156,
+    "text": "// 3 秒後才啟動防手震偵測 (此後需保持畫面穩定約 2 秒才會觸發拍照)"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 163,
+    "text": "child: const Text('確定'),"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 170,
+    "text": "/// 產生 WAV 標頭以供播放器讀取 Raw PCM"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 196,
+    "text": "/// 啟動影像串流進行穩定度偵測"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 201,
+    "text": "_previousLuminance = null; // 這裡的 previousLuminance 將作為「基準幀 (Reference Frame)」"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 202,
+    "text": "_scanStartTime = DateTime.now(); // 紀錄開始時間"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 207,
+    "text": "// 【新增】：給予人類 2 秒的反應時間，剛開啟或剛翻完頁的頭 2 秒絕對不要拍照"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 212,
+    "text": "final plane = image.planes[0]; // Y-plane (亮度)"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 217,
+    "text": "// 抽樣中間一列的像素 (約 50 個點)，降低 CPU 負載"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 233,
+    "text": "// 第一張畫面作為初始基準幀"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 245,
+    "text": "// 黃金配置：與「基準幀」進行比對"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 247,
+    "text": "// 畫面相對於基準幀是穩定的"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 253,
+    "text": "// 畫面變動超過門檻 (可能正在翻書或移動)"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 254,
+    "text": "// 刷新基準幀，重新計算計時器"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 262,
+    "text": "/// 達成穩定條件，觸發拍照"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 268,
+    "text": "/// 拍照並傳送給 Gemini"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 272,
+    "text": "// 拍照前必須停止影像串流"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 281,
+    "text": "const SnackBar(content: Text('請先設定 API Key')),"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 283,
+    "text": "_startStabilityDetection(); // 恢復串流"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 298,
+    "text": "_addDebugLog('【階段一】開始影像辨識...');"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 306,
+    "text": "// 初始化 TTS 狀態機"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 310,
+    "text": "// _ttsRequestTimes.clear(); // 移除以維持跨頁全域防護"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 339,
+    "text": "_isConnecting = false; // 獲得第一塊！立即解除 Loading，準備漸進式顯示"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 341,
+    "text": "_addDebugLog('【階段二】開始漸進式呈現與動態語音...');"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 344,
+    "text": "// 將回傳的區塊安插到對應的位置"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 347,
+    "text": "// Type-in 動態顯示文字 (拼圖式呈現)"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 352,
+    "text": "texts.add('... (解析中)');"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 360,
+    "text": "// 確保順序地餵給 TTS 狀態機，避免 TTS 文字順序錯亂"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 369,
+    "text": "_addDebugLog('影像辨識完成 (總耗時: ${stopwatch.elapsedMilliseconds}ms)');"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 373,
+    "text": "// 強制輸出剩餘句子"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 377,
+    "text": "_addDebugLog('判斷為非書本或無文字，終止流程');"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 379,
+    "text": "_showErrorDialog('這似乎不是一本書，請對準書本重新拍攝！');"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 381,
+    "text": "_showErrorDialog('沒有辨識到有效的文字，或者文字過於靠近邊緣被濾除，請調整角度重新拍攝！');"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 391,
+    "text": "_addDebugLog('❌ 發生錯誤: $e');"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 395,
+    "text": "if (_displayText.isNotEmpty && _displayText != '未辨識到有效文字') {"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 396,
+    "text": "_state = ReaderState.paused; // 保留文字在畫面上"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 398,
+    "text": "_state = ReaderState.scanning; // 沒有文字時回到掃描模式"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 406,
+    "text": "/// 處理新抵達的區塊，並嘗試動態送出 TTS Chunk"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 411,
+    "text": "if (text.isEmpty || text.contains('讀取失敗')) continue;"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 431,
+    "text": "// 在跨區塊（或跨頁）的地方強制加上停頓"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 437,
+    "text": "// 嘗試切出符合當前大小的 Chunk"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 442,
+    "text": "// 如果還沒達到目標，且不是強制輸出 (最後一次)，就等待後續的區塊。"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 443,
+    "text": "// 【防呆機制】：有些童書沒有標點符號，200字都被算成 1 句。若字數大於 50 字，視同達標，立即觸發！"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 448,
+    "text": "// 抽出 targetSize 數量的句子"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 451,
+    "text": "// 限制字數避免單一 Chunk 太長觸發 Timeout"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 470,
+    "text": "// 觸發背景下載 (它內部會自行檢查是否已經在 Fetch)"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 478,
+    "text": "/// 背景預載接下來的句子 (一次只載一個 Chunk)"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 484,
+    "text": "// 尋找下一個尚未下載的 chunk"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 487,
+    "text": "_addDebugLog('⏸️ 暫停狀態，停止預載背景佇列');"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 495,
+    "text": "// --- 滑動視窗 3 RPM 防護與 3 秒安全間距 ---"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 497,
+    "text": "// 確保與上一次發送間隔至少 3 秒，避免模型回傳亂序或突發擁塞"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 505,
+    "text": "// 檢查倒數第 3 次請求的時間 (動態 3 RPM 限制)"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 509,
+    "text": "// 必須大於 65 秒 (含冗餘)"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 512,
+    "text": "_addDebugLog('⏳ 滑動視窗防護啟動：需冷卻 $waitSeconds 秒以避免 429');"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 517,
+    "text": "// 紀錄本次請求時間"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 521,
+    "text": "_addDebugLog('開始下載 Chunk ${i + 1} (長度: ${chunk.text.length}字)');"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 556,
+    "text": "_addDebugLog('✅ Chunk ${i + 1} 下載完成 (${stopwatch.elapsedMilliseconds}ms)');"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 558,
+    "text": "// 如果目前處於朗讀狀態，且沒有在播放，立刻播放這一句！"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 567,
+    "text": "_addDebugLog('❌ Chunk ${i + 1} 下載失敗: $e');"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 570,
+    "text": "// 為了避免短時間內連發請求觸發 429 Rate Limit，每個 Chunk 之間給予 3 秒的緩衝"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 579,
+    "text": "/// 播放下一句"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 582,
+    "text": "_addDebugLog('🎉 全部朗讀完畢');"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 592,
+    "text": "setState(() {}); // 更新 UI 高亮"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 596,
+    "text": "// (預載佇列已改為背景持續運行，此處不再需要主動觸發 prefetch)"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 598,
+    "text": "_addDebugLog('⚠️ 跳過錯誤的 Chunk ${nextChunkIndex + 1}');"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 600,
+    "text": "_playNextChunk(); // 遞迴跳過錯誤句"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 602,
+    "text": "_addDebugLog('⏳ 等待 Chunk ${nextChunkIndex + 1} 下載中...');"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 603,
+    "text": "// 等待 _prefetchNextChunks 下載完成後會自動呼叫這裡"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 607,
+    "text": "/// 暫停 / 繼續"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 614,
+    "text": "// 如果是在等待下載中被暫停，恢復時嘗試播放下一個就緒的 Chunk"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 618,
+    "text": "// 恢復背景預載佇列"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 628,
+    "text": "/// 下一頁（返回掃描模式）"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 631,
+    "text": "GeminiService.cancelRequest(); // 取消可能還在進行的 API 請求"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 638,
+    "text": "_scanStartTime = DateTime.now(); // 下一頁也給 2 秒反應時間"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 640,
+    "text": "_startStabilityDetection(); // 重新啟動穩定度偵測"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 663,
+    "text": "// ═══ 背景層 ═══"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 735,
+    "text": "'小樹懶正在為您準備...',"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 767,
+    "text": "// ═══ 處理中指示器 ═══"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 777,
+    "text": "Text('正在與 Gemini 溝通...', style: TextStyle(color: Colors.white, fontSize: 18)),"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 783,
+    "text": "// ═══ 隱藏的設定入口（左上角半透明鎖頭，長按進入）═══"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 801,
+    "text": "// ═══ 掃描中：拍照按鈕 (手動備用) ═══"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 824,
+    "text": "// ═══ 朗讀中 / 已暫停：防誤觸雙步驟按鈕 ═══"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 833,
+    "text": "// 暫停 / 繼續 按鈕"
+  },
+  {
+    "file": "lib\\ui\\screens\\camera_reader_screen.dart",
+    "line": 848,
+    "text": "// 下一頁按鈕（只有暫停後才解鎖）"
+  },
+  {
+    "file": "lib\\ui\\screens\\settings_screen.dart",
+    "line": 28,
+    "text": "const SnackBar(content: Text('設定已儲存 ✅'), duration: Duration(seconds: 1)),"
+  },
+  {
+    "file": "lib\\ui\\screens\\settings_screen.dart",
+    "line": 48,
+    "text": "title: const Text('設定'),"
+  },
+  {
+    "file": "lib\\ui\\screens\\settings_screen.dart",
+    "line": 56,
+    "text": "// ── 個性化 Prompt ──"
+  },
+  {
+    "file": "lib\\ui\\screens\\settings_screen.dart",
+    "line": 57,
+    "text": "const Text('個性化 Prompt 設定',"
+  },
+  {
+    "file": "lib\\ui\\screens\\settings_screen.dart",
+    "line": 61,
+    "text": "'您可以在此加入客製化指令，例如：中文以台灣說話方式朗讀，'"
+  },
+  {
+    "file": "lib\\ui\\screens\\settings_screen.dart",
+    "line": 62,
+    "text": "'英語則以英格蘭口音，語速為0.9。請用生動活潑、說故事的語氣朗讀。',"
+  },
+  {
+    "file": "lib\\ui\\screens\\settings_screen.dart",
+    "line": 80,
+    "text": "// ── 自訂伺服器 ──"
+  },
+  {
+    "file": "lib\\ui\\screens\\settings_screen.dart",
+    "line": 81,
+    "text": "const Text('自訂伺服器 (Base URL)',"
+  },
+  {
+    "file": "lib\\ui\\screens\\settings_screen.dart",
+    "line": 93,
+    "text": "hintText: '留空則使用 Google 官方伺服器',"
+  },
+  {
+    "file": "lib\\ui\\screens\\settings_screen.dart",
+    "line": 98,
+    "text": "// ── 儲存按鈕 ──"
+  },
+  {
+    "file": "lib\\ui\\screens\\settings_screen.dart",
+    "line": 107,
+    "text": "child: const Text('儲存設定', style: TextStyle(fontSize: 18)),"
+  },
+  {
+    "file": "lib\\ui\\screens\\settings_screen.dart",
+    "line": 111,
+    "text": "// ── 重設 API Key ──"
+  },
+  {
+    "file": "lib\\ui\\screens\\settings_screen.dart",
+    "line": 114,
+    "text": "child: const Text('重新輸入 API Key', style: TextStyle(color: Colors.red, fontSize: 16)),"
+  }
+]

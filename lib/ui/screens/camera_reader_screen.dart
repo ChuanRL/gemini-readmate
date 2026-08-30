@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
@@ -9,7 +10,14 @@ import 'package:permission_handler/permission_handler.dart';
 import '../../services/gemini_service.dart';
 import '../../services/storage_service.dart';
 import 'package:package_info_plus/package_info_plus.dart';
+import 'package:flutter_gen/gen_l10n/app_localizations.dart';
 import 'settings_screen.dart';
+
+import '../../services/model_selector_service.dart';
+import '../../services/1_rotation/rotation_service.dart';
+import '../../services/2_crop/crop_service.dart';
+import '../../services/3_ocr/ocr_service.dart';
+import '../../services/4_tts/tts_service.dart';
 
 /// 核心畫面：相機掃描 → Gemini API 朗讀
 /// UI 狀態機：掃描中 → 朗讀中 → 已暫停 → 下一頁
@@ -140,7 +148,7 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
       context: context,
       barrierDismissible: false, // 強制使用者點擊按鈕，避免誤觸關閉
       builder: (ctx) => AlertDialog(
-        title: const Text('發生錯誤'),
+        title: Text(AppLocalizations.of(context)!.error_dialog_title),
         content: SingleChildScrollView(child: SelectableText(error)),
         actions: [
           TextButton(
@@ -160,7 +168,7 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
                 }
               });
             },
-            child: const Text('確定'),
+            child: Text(AppLocalizations.of(context)!.error_dialog_ok),
           )
         ],
       ),
@@ -278,7 +286,7 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
     final apiKey = await StorageService.getApiKey();
     if (apiKey == null || apiKey.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('請先設定 API Key')),
+        SnackBar(content: Text(AppLocalizations.of(context)!.api_key_error_empty)),
       );
       _startStabilityDetection(); // 恢復串流
       return;
@@ -376,9 +384,9 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
       if (!isBook || outOfOrderBlocks.isEmpty || outOfOrderBlocks.every((b) => b == null || b.isEmpty)) {
         _addDebugLog('判斷為非書本或無文字，終止流程');
         if (!isBook) {
-          _showErrorDialog('這似乎不是一本書，請對準書本重新拍攝！');
+          _showErrorDialog(AppLocalizations.of(context)!.error_not_a_book);
         } else {
-          _showErrorDialog('沒有辨識到有效的文字，或者文字過於靠近邊緣被濾除，請調整角度重新拍攝！');
+          _showErrorDialog(AppLocalizations.of(context)!.error_no_text);
         }
         setState(() => _isConnecting = false);
         return;
@@ -392,7 +400,7 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
       _showErrorDialog(e.toString());
       if (mounted) {
         setState(() {
-          if (_displayText.isNotEmpty && _displayText != '未辨識到有效文字') {
+          if (_displayText.isNotEmpty && _displayText != AppLocalizations.of(context)!.error_fallback) {
             _state = ReaderState.paused; // 保留文字在畫面上
           } else {
             _state = ReaderState.scanning; // 沒有文字時回到掃描模式
@@ -408,7 +416,7 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
     for (int i = 0; i < newBlocks.length; i++) {
       var block = newBlocks[i];
       String text = (block['text'] as String?)?.trim() ?? '';
-      if (text.isEmpty || text.contains('讀取失敗')) continue;
+      if (text.isEmpty || text.contains(AppLocalizations.of(context)!.error_read_failed)) continue;
 
       final isTitle = block['isTitle'] as bool? ?? false;
       final blockType = block['block_type'] as String? ?? 'STORY_TEXT';
@@ -731,10 +739,10 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
                           children: [
                             const CircularProgressIndicator(color: Colors.white),
                             const SizedBox(height: 24),
-                            const Text(
-                              '小樹懶正在為您準備...',
+                            Text(
+                              AppLocalizations.of(context)!.camera_preparing,
                               textAlign: TextAlign.center,
-                              style: TextStyle(
+                              style: const TextStyle(
                                 color: Colors.brown,
                                 fontSize: 24,
                                 fontWeight: FontWeight.bold,
@@ -774,7 +782,7 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
                   children: [
                     CircularProgressIndicator(color: Colors.white),
                     SizedBox(height: 16),
-                    Text('正在與 Gemini 溝通...', style: TextStyle(color: Colors.white, fontSize: 18)),
+                    Text(AppLocalizations.of(context)!.camera_communicating, style: const TextStyle(color: Colors.white, fontSize: 18)),
                   ],
                 ),
               ),

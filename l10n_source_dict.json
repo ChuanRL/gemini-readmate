@@ -1,0 +1,103 @@
+{
+  "app_title": {
+    "text": "小樹懶伴讀",
+    "context": "App 的名稱，顯示在手機桌面或首頁標題"
+  },
+  "camera_preparing": {
+    "text": "小樹懶正在為您準備...",
+    "context": "相機拍攝後，畫面上出現轉圈圈時的等待提示"
+  },
+  "camera_communicating": {
+    "text": "正在與 Gemini 溝通...",
+    "context": "發送網路請求給 AI 時的狀態文字"
+  },
+  "api_key_welcome": {
+    "text": "歡迎使用小樹懶伴讀",
+    "context": "初次開啟 App 時的歡迎大標題"
+  },
+  "api_key_instruction": {
+    "text": "第一次使用，請輸入 Google Gemini 的 API Key 才能連線喔！\n(長按輸入框可以貼上)",
+    "context": "給第一次使用者的溫馨教學指示"
+  },
+  "api_key_hint": {
+    "text": "請貼上 Gemini API Key",
+    "context": "文字輸入框空白時的灰色提示詞"
+  },
+  "api_key_error_empty": {
+    "text": "請先輸入 API Key",
+    "context": "使用者沒填寫就按送出時的警告訊息"
+  },
+  "api_key_btn_start": {
+    "text": "開始閱讀",
+    "context": "進入主程式的按鈕文字"
+  },
+  "api_key_btn_apply": {
+    "text": "還沒有 Key？前往 Google AI Studio 申請",
+    "context": "引導家長前往官方網站申請帳號的連結按鈕"
+  },
+  "api_key_copied": {
+    "text": "網址已複製到剪貼簿，請開啟瀏覽器貼上",
+    "context": "點擊連結按鈕後的成功提示"
+  },
+  "error_dialog_title": {
+    "text": "發生錯誤",
+    "context": "錯誤對話框的統一標題"
+  },
+  "error_dialog_ok": {
+    "text": "確定",
+    "context": "錯誤對話框的關閉按鈕"
+  },
+  "error_not_a_book": {
+    "text": "這似乎不是一本書，請對準書本重新拍攝！",
+    "context": "AI 偵測到畫面中完全沒有文字特徵，請用溫柔引導的語氣翻譯"
+  },
+  "error_no_text": {
+    "text": "沒有辨識到有效的文字，或者文字過於靠近邊緣被濾除，請調整角度重新拍攝！",
+    "context": "AI 找不到段落區塊時的提示，語氣溫和"
+  },
+  "error_fallback": {
+    "text": "未辨識到有效文字",
+    "context": "讀取異常時的短提示"
+  },
+  "error_read_failed": {
+    "text": "讀取失敗",
+    "context": "系統中斷時的極短提示"
+  },
+  "settings_title": {
+    "text": "設定",
+    "context": "App 設定頁面的標題"
+  },
+  "settings_saved": {
+    "text": "設定已儲存 ✅",
+    "context": "按下儲存按鈕成功的提示"
+  },
+  "settings_prompt_title": {
+    "text": "個性化 Prompt 設定",
+    "context": "設定頁面中，讓使用者自訂 AI 提示詞的區塊標題"
+  },
+  "settings_prompt_example": {
+    "text": "中文以台灣說話方式朗讀，英語則以英格蘭口音，語速為0.9。請用生動活潑、說故事的語氣朗讀。",
+    "context": "教導家長如何輸入指令的範例文字。極度重要！",
+    "special_rule": "請動態替換為：『{當地主要語言}是以{當地國名}說話方式朗讀，英語則以英格蘭口音...』。⚠️【強烈例外】：如果目前正在翻譯的語系是美國(en_US)或英國(en_GB)等英語系，請將規則反轉為：『English is spoken with an American/British accent, and Chinese with a Taiwanese accent...』，讓當地人知道可以設定其他語言的口音。"
+  },
+  "settings_prompt_hint": {
+    "text": "您可以在此加入客製化指令，例如：中文以台灣說話方式朗讀...",
+    "context": "輸入框下方的簡短提示。同樣需遵守上一條的 special_rule 規則替換語言與國家。"
+  },
+  "settings_baseurl_title": {
+    "text": "自訂伺服器 (Base URL)",
+    "context": "進階設定區塊標題"
+  },
+  "settings_baseurl_hint": {
+    "text": "留空則使用 Google 官方伺服器",
+    "context": "伺服器網址輸入框的提示"
+  },
+  "settings_btn_save": {
+    "text": "儲存設定",
+    "context": "儲存設定的按鈕"
+  },
+  "settings_btn_reenter_key": {
+    "text": "重新輸入 API Key",
+    "context": "清除本機登入紀錄並回首頁的按鈕"
+  }
+}

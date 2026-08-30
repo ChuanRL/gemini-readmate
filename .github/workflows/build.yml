@@ -52,8 +52,45 @@ jobs:
           sed -i 's/targetSdk = flutter.targetSdkVersion/targetSdk = 34/' android/app/build.gradle.kts
           sed -i 's/JavaVersion.VERSION_1_8/JavaVersion.VERSION_17/g' android/app/build.gradle.kts
           
-      - name: Add Permissions & Update App Label
+      - name: Add Permissions & Update App Label & Locales
         run: |
+          mkdir -p android/app/src/main/res/xml
+          cat << 'EOF' > android/app/src/main/res/xml/locales_config.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <locale-config xmlns:android="http://schemas.android.com/apk/res/android">
+              <locale android:name="zh-TW"/>
+              <locale android:name="zh-HK"/>
+              <locale android:name="zh-CN"/>
+              <locale android:name="zh-MY"/>
+              <locale android:name="en-US"/>
+              <locale android:name="en-GB"/>
+              <locale android:name="en-CA"/>
+              <locale android:name="en-AU"/>
+              <locale android:name="en-IN"/>
+              <locale android:name="ja-JP"/>
+              <locale android:name="ko-KR"/>
+              <locale android:name="id-ID"/>
+              <locale android:name="vi-VN"/>
+              <locale android:name="th-TH"/>
+              <locale android:name="hi-IN"/>
+              <locale android:name="bn-BD"/>
+              <locale android:name="es-ES"/>
+              <locale android:name="es-MX"/>
+              <locale android:name="es-GT"/>
+              <locale android:name="es-PY"/>
+              <locale android:name="fr-FR"/>
+              <locale android:name="fr-CA"/>
+              <locale android:name="fr-HT"/>
+              <locale android:name="ht-HT"/>
+              <locale android:name="de-DE"/>
+              <locale android:name="pt-PT"/>
+              <locale android:name="pt-BR"/>
+              <locale android:name="it-IT"/>
+              <locale android:name="ar-SA"/>
+              <locale android:name="sw-KE"/>
+          </locale-config>
+          EOF
+          
           cat << 'EOF' > patch_manifest.py
           import xml.etree.ElementTree as ET
           
@@ -64,11 +101,12 @@ jobs:
           tree = ET.parse(manifest_path)
           root = tree.getroot()
           
-          # Update Label (Android 15+ 16KB page size compatibility is now handled in build.gradle.kts)
+          # Update Label and add localeConfig
           ns = {"android": "http://schemas.android.com/apk/res/android"}
           app = root.find("application")
           if app is not None:
               app.set("{http://schemas.android.com/apk/res/android}label", "小樹懶伴讀")
+              app.set("{http://schemas.android.com/apk/res/android}localeConfig", "@xml/locales_config")
           
           # Add permissions safely
           required_permissions = [

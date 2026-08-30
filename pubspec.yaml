@@ -1,7 +1,7 @@
 name: gemini_readmate
 description: "小樹懶伴讀 - 專為幼童與學習障礙者設計的智慧閱讀輔助"
 publish_to: 'none'
-version: 0.6.21+95
+version: 0.7.0+96
 
 environment:
   sdk: '>=3.2.0 <4.0.0'
@@ -11,6 +11,7 @@ dependencies:
     sdk: flutter
   flutter_localizations:
     sdk: flutter
+  intl: any
   flutter_riverpod: ^2.6.1
   dio: ^5.7.0
   camera: ^0.11.2
@@ -30,4 +31,5 @@ dev_dependencies:
   flutter_lints: ^5.0.0
 
 flutter:
+  generate: true
   uses-material-design: true
