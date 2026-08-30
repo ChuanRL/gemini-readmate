@@ -32,9 +32,9 @@
   "@settings_api_key_hint_main": {
     "description": "設定頁中，第一個 API Key 輸入框的預設提示文字"
   },
-  "settings_api_key_hint_backup": "API Key {num} (ব্যাকআপ)",
+  "settings_api_key_hint_backup": "API Key [num] (ব্যাকআপ)",
   "@settings_api_key_hint_backup": {
-    "description": "設定頁中，第2到第5個 API Key 輸入框的預設提示文字。請保留 {num} 作為數字替換變數。"
+    "description": "設定頁中，第2到第5個 API Key 輸入框的預設提示文字。請保留 [num] 作為數字替換變數。"
   },
   "settings_quota_exceeded": "কোটার সীমা শেষ হয়ে গেছে, অনুগ্রহ করে API Key পরিবর্তন করুন বা নতুন যোগ করে আবার চেষ্টা করুন",
   "@settings_quota_exceeded": {

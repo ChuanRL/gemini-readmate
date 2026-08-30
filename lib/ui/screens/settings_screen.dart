@@ -77,7 +77,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 ),
                 hintText: i == 0 
                     ? l10n.settings_api_key_hint_main 
-                    : l10n.settings_api_key_hint_backup.replaceAll('{num}', '${i + 1}'),
+                    : l10n.settings_api_key_hint_backup.replaceAll('[num]', '${i + 1}'),
                 suffixIcon: IconButton(
                   icon: Icon(_isApiKeyObscured[i] ? Icons.visibility_off : Icons.visibility),
                   onPressed: () {

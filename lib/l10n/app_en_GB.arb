@@ -32,9 +32,9 @@
   "@settings_api_key_hint_main": {
     "description": "設定頁中，第一個 API Key 輸入框的預設提示文字"
   },
-  "settings_api_key_hint_backup": "API Key {num} (Backup)",
+  "settings_api_key_hint_backup": "API Key [num] (Backup)",
   "@settings_api_key_hint_backup": {
-    "description": "設定頁中，第2到第5個 API Key 輸入框的預設提示文字。請保留 {num} 作為數字替換變數。"
+    "description": "設定頁中，第2到第5個 API Key 輸入框的預設提示文字。請保留 [num] 作為數字替換變數。"
   },
   "settings_quota_exceeded": "Quota exceeded. Please change or add an API Key and try again.",
   "@settings_quota_exceeded": {
