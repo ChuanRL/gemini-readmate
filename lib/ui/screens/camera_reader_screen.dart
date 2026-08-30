@@ -494,7 +494,7 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
   }
 
   /// 背景預載接下來的句子 (一次只載一個 Chunk)
-  Future<void> _prefetchNextChunks(String apiKey) async {
+  Future<void> _prefetchNextChunks() async {
     if (_isPrefetching) return;
     _isPrefetching = true;
 
