@@ -7,6 +7,7 @@ class GeminiApiClient {
 
   static List<String>? _cachedModel;
   static List<String>? _cachedTtsModel;
+  static List<String>? _cachedLayoutModel;
   static CancelToken? cancelToken;
 
   static String getBaseUrl() {
@@ -108,6 +109,25 @@ class GeminiApiClient {
       return bestModels;
     } catch (e) {
       throw Exception('無法取得模型: $e');
+    }
+  }
+
+  static Future<List<String>> discoverLayoutModel(String apiKey, {void Function(String)? onLog}) async {
+    if (_cachedLayoutModel != null) {
+      onLog?.call('🔍 [Cache] 沿用 Layout 模型: ${_cachedLayoutModel!.first}');
+      return _cachedLayoutModel!;
+    }
+
+    try {
+      final dio = createDio(onLog: onLog);
+      final baseUrl = getBaseUrl();
+      final resp = await dio.get('$baseUrl/models', queryParameters: {'key': apiKey});
+      final models = (resp.data['models'] as List<dynamic>?) ?? [];
+      final bestModels = ModelSelectorService.selectLayoutModel(models, onLog: onLog);
+      _cachedLayoutModel = bestModels;
+      return bestModels;
+    } catch (e) {
+      throw Exception('無法取得 Layout 模型: $e');
     }
   }
 

@@ -61,7 +61,7 @@ class TtsService {
     String chunkText = sentences.join(' ');
     if (chunkText.trim().replaceAll('.', '').replaceAll('。', '').isEmpty) return;
 
-    final baseInstruction = 'Act as a pure Text-to-Speech engine. Read the "Text to read" aloud exactly as written in its original language. Output only the spoken audio of the text. Style preferences: ';
+    final baseInstruction = 'You are a dedicated voice reader. Read aloud the exact original text provided in "Text to read". Preserve the original language and words perfectly. Your sole task is to generate the spoken audio for this text. Style preferences: ';
     final finalPrompt = '$baseInstruction$userCustomPrompt\\n\\nText to read:\\n$chunkText';
 
     final requestPayload = {

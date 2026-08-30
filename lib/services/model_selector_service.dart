@@ -79,9 +79,92 @@ class ModelSelectorService {
     return score;
   }
 
-  /// 階段四：動態決定最終模型 (回傳 Top 3 作為備援名單)
+  static double calculateLayoutScore(Map<String, dynamic> modelJson, double maxVersion) {
+    if (!_isValidModel(modelJson)) return -9999.0;
+    
+    final String name = (modelJson['name'] ?? '').toString().toLowerCase();
+    
+    // 嚴格排除非文字處理模型
+    if (name.contains('tts') || name.contains('image') || name.contains('transcribe') || name.contains('customtools')) {
+      return -9999.0;
+    }
+
+    double version = _extractVersion(name);
+    double majorVersion = version.floorToDouble();
+    double minorVersion = (version - majorVersion) * 10.0;
+    
+    // 1. 世代絕對優勢 (例如 3.x 起步就有 300 萬分)
+    double score = majorVersion * 1000000.0;
+    
+    // 2. 家族優先級：Flash (+50萬) > Pro (+30萬) > Flash-lite (+10萬)
+    if (name.contains('flash') && !name.contains('lite')) {
+      score += 500000.0;
+    } else if (name.contains('pro')) {
+      score += 300000.0;
+    } else if (name.contains('lite')) {
+      score += 100000.0;
+    }
+    
+    // 3. 次版號加分 (例如 3.6 比 3.5 多 1000 分)
+    score += minorVersion * 1000.0;
+
+    // 4. preview 稍微扣分，作為相同型號時的 fallback (-300)
+    if (name.contains('preview') || name.contains('experimental')) {
+      score -= 300.0;
+    }
+    
+    // 5. 「降一版適配」：如果是所有可用模型中最高的版本，給予兩百萬分的巨大懲罰，讓它自動退居備位
+    if (version == maxVersion && maxVersion > 0) {
+      score -= 2000000.0;
+    }
+    
+    return score;
+  }
+
+  static List<String> selectLayoutModel(List<dynamic> models, {void Function(String)? onLog}) {
+    if (models.isEmpty) throw Exception('模型名單為空');
+
+    double maxVersion = 0.0;
+    for (var m in models) {
+      if (m is! Map<String, dynamic>) continue;
+      if (_isValidModel(m)) {
+        double v = _extractVersion((m['name'] ?? '').toString());
+        if (v > maxVersion) maxVersion = v;
+      }
+    }
+
+    Map<String, double> scoredModels = {};
+    for (var m in models) {
+      if (m is! Map<String, dynamic>) continue;
+      final String name = (m['name'] ?? '').toString().replaceFirst('models/', '');
+      final double score = calculateLayoutScore(m, maxVersion);
+      if (score > -1000) {
+        scoredModels[name] = score;
+      }
+    }
+
+    if (scoredModels.isNotEmpty) {
+      var sortedKeys = scoredModels.keys.toList()
+        ..sort((a, b) => scoredModels[b]!.compareTo(scoredModels[a]!));
+      
+      final top3 = sortedKeys.take(3).toList();
+      
+      final msg = "🔍 [Model Selection] Task: Layout | Top 1: ${top3.first} (Score: ${scoredModels[top3.first]})";
+      onLog?.call(msg);
+      
+      if (top3.length > 1) {
+        onLog?.call("   - Fallback: ${top3.skip(1).join(', ')}");
+      }
+      
+      return top3;
+    }
+
+    throw Exception('無可用 Layout 模型');
+  }
+
+  /// 動態決定最佳模型 (回傳 Top 3 作為備援)
   static List<String> selectBestModel(List<dynamic> models, {required bool isOcr, void Function(String)? onLog}) {
-    if (models.isEmpty) throw Exception('模型清單為空');
+    if (models.isEmpty) throw Exception('模型名單為空');
 
     Map<String, double> scoredModels = {};
     for (var m in models) {
@@ -94,14 +177,14 @@ class ModelSelectorService {
     }
 
     if (scoredModels.isNotEmpty) {
-      // 依分數高到低排序
+      // 依分數高低排序
       var sortedKeys = scoredModels.keys.toList()
         ..sort((a, b) => scoredModels[b]!.compareTo(scoredModels[a]!));
       
       // 取前三名
       final top3 = sortedKeys.take(3).toList();
       
-      final msg = "🚀 [Model Selection] Task: ${isOcr ? 'OCR' : 'TTS'} | Top 1: ${top3.first} (Score: ${scoredModels[top3.first]})";
+      final msg = "🔍 [Model Selection] Task: ${isOcr ? 'OCR' : 'TTS'} | Top 1: ${top3.first} (Score: ${scoredModels[top3.first]})";
       onLog?.call(msg);
       
       if (top3.length > 1) {

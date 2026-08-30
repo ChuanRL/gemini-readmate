@@ -10,7 +10,6 @@ import '../../services/gemini_service.dart';
 import '../../services/storage_service.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'settings_screen.dart';
-import '../widgets/random_sloth_loader.dart';
 
 /// 核心畫面：相機掃描 → Gemini API 朗讀
 /// UI 狀態機：掃描中 → 朗讀中 → 已暫停 → 下一頁
@@ -730,7 +729,7 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
                           mainAxisAlignment: MainAxisAlignment.center,
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            const SizedBox(height: 150, child: RandomSlothLoader()),
+                            const CircularProgressIndicator(color: Colors.white),
                             const SizedBox(height: 24),
                             const Text(
                               '小樹懶正在為您準備...',

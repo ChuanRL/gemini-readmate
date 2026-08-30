@@ -143,8 +143,7 @@ Respond ONLY with JSON using coordinate ranges 0 to 1000.
 }''';
 
     final dio = GeminiApiClient.createDio(onLog: onLog);
-    // 強制寫死使用 3.6-flash 與備援 3.5-flash，不使用外部傳入的 topModels
-    final layoutModels = ['gemini-3.6-flash', 'gemini-3.5-flash'];
+    final layoutModels = await GeminiApiClient.discoverLayoutModel(apiKey, onLog: onLog);
     final p2Response = await GeminiApiClient.executeWithFallback(
       dio: dio,
       topModels: layoutModels,
