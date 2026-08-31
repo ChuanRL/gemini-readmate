@@ -61,33 +61,21 @@ jobs:
               <locale android:name="zh-TW"/>
               <locale android:name="zh-HK"/>
               <locale android:name="zh-CN"/>
-              <locale android:name="zh-MY"/>
               <locale android:name="en-US"/>
-              <locale android:name="en-GB"/>
-              <locale android:name="en-CA"/>
-              <locale android:name="en-AU"/>
-              <locale android:name="en-IN"/>
-              <locale android:name="ja-JP"/>
-              <locale android:name="ko-KR"/>
-              <locale android:name="id-ID"/>
-              <locale android:name="vi-VN"/>
-              <locale android:name="th-TH"/>
-              <locale android:name="hi-IN"/>
-              <locale android:name="bn-BD"/>
-              <locale android:name="es-ES"/>
-              <locale android:name="es-MX"/>
-              <locale android:name="es-GT"/>
-              <locale android:name="es-PY"/>
-              <locale android:name="fr-FR"/>
-              <locale android:name="fr-CA"/>
-              <locale android:name="fr-HT"/>
-              <locale android:name="ht-HT"/>
-              <locale android:name="de-DE"/>
-              <locale android:name="pt-PT"/>
-              <locale android:name="pt-BR"/>
-              <locale android:name="it-IT"/>
-              <locale android:name="ar-SA"/>
-              <locale android:name="sw-KE"/>
+              <locale android:name="ja"/>
+              <locale android:name="ko"/>
+              <locale android:name="id"/>
+              <locale android:name="vi"/>
+              <locale android:name="th"/>
+              <locale android:name="hi"/>
+              <locale android:name="bn"/>
+              <locale android:name="es"/>
+              <locale android:name="fr"/>
+              <locale android:name="de"/>
+              <locale android:name="pt"/>
+              <locale android:name="it"/>
+              <locale android:name="ar"/>
+              <locale android:name="sw"/>
           </locale-config>
           EOF
           
@@ -155,9 +143,6 @@ jobs:
               }
           }
           EOF
-          
-      - name: Fix ARB Base Locales
-        run: python3 fix_arb_base.py
           
       - name: Install Dependencies
         run: flutter pub get
