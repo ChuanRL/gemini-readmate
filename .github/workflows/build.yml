@@ -149,6 +149,9 @@ jobs:
       - name: Install Dependencies
         run: flutter pub get
 
+      - name: Generate Localizations
+        run: flutter gen-l10n
+
       - name: Build APK
         run: flutter build apk --release
         
