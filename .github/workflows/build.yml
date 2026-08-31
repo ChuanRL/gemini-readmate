@@ -61,7 +61,9 @@ jobs:
               <locale android:name="zh-TW"/>
               <locale android:name="zh-HK"/>
               <locale android:name="zh-CN"/>
+              <locale android:name="zh"/>
               <locale android:name="en-US"/>
+              <locale android:name="en"/>
               <locale android:name="ja"/>
               <locale android:name="ko"/>
               <locale android:name="id"/>
