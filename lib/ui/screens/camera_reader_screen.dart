@@ -10,7 +10,7 @@ import 'package:permission_handler/permission_handler.dart';
 import '../../services/gemini_service.dart';
 import '../../services/storage_service.dart';
 import 'package:package_info_plus/package_info_plus.dart';
-import 'package:flutter_gen/gen_l10n/app_localizations.dart';
+import 'package:gemini_readmate/l10n/generated/app_localizations.dart';
 import 'settings_screen.dart';
 
 import '../../services/model_selector_service.dart';

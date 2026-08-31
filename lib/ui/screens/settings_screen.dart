@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:flutter_gen/gen_l10n/app_localizations.dart';
+import 'package:gemini_readmate/l10n/generated/app_localizations.dart';
 import '../../services/storage_service.dart';
 
 class SettingsScreen extends ConsumerStatefulWidget {
