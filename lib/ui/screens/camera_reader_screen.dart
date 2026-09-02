@@ -745,9 +745,8 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
                         padding: const EdgeInsets.all(24),
                         child: Column(
                           mainAxisAlignment: MainAxisAlignment.center,
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            const CircularProgressIndicator(color: Colors.white),
+                            const CircularProgressIndicator(color: Colors.brown),
                             const SizedBox(height: 24),
                             Text(
                               AppLocalizations.of(context)!.camera_preparing,

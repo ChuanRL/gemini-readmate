@@ -120,13 +120,13 @@ class CropService {
     onLog?.call('⏳ [Phase 2] OCR Layout: 取得版面資訊...');
     
     final String phase2InstructionText = '''Role: Expert OCR Layout Engine
-Task: Extract bounding boxes for all text blocks and sort them by correct reading sequence.
+Task: Extract bounding boxes for text blocks and sort them by correct reading sequence.
 
-[Rules]
-1. Proximity Grouping: Group closely aligned text (top, bottom, left, right) into a single large text block.
-2. Separate Columns: Treat distinct vertical columns as completely separate text blocks. Keep them split.
-3. Maximize Box Size: Draw the largest possible bounding box for each distinct block or column. Stop expanding when hitting an illustration, a page border, or a column gap.
-4. Reading Sequence: Order the blocks according to the natural reading flow.
+[Execution Rules]
+1. Establish Boundaries: Pay attention to column direction. Treat distinct columns as completely separate regions. Stop expanding boxes at column gaps or illustrations.
+2. Group Text: Within the same column, merge adjacent text into a single bounding box.
+3. Absorb Titles: Always merge a title and its body text into one single bounding box.
+4. Sequence: Order the boxes according to the natural reading flow.
 
 [Output Format]
 Respond ONLY with JSON using coordinate ranges 0 to 1000.
