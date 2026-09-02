@@ -20,14 +20,25 @@ class StorageService {
     _prefs = await SharedPreferences.getInstance();
   }
 
+  static List<String>? _cachedApiKeys;
+
   // ── API Keys（加密儲存 JSON 陣列）──
   static Future<void> saveApiKeys(List<String> keys) async {
     final validKeys = keys.map((k) => k.trim()).toList();
+    _cachedApiKeys = validKeys; // 更新快取
     await _secureStorage.write(key: _keyApiKeys, value: jsonEncode(validKeys));
   }
 
   /// 回傳一個絕對有 5 個元素的 List，空字串代表未填寫
   static Future<List<String>> getApiKeys() async {
+    if (_cachedApiKeys != null) {
+      List<String> result = ['', '', '', '', ''];
+      for (int i = 0; i < _cachedApiKeys!.length && i < 5; i++) {
+        result[i] = _cachedApiKeys![i];
+      }
+      return result;
+    }
+
     final str = await _secureStorage.read(key: _keyApiKeys);
     List<String> result = ['', '', '', '', ''];
     if (str != null && str.isNotEmpty) {
@@ -49,6 +60,7 @@ class StorageService {
         await saveApiKeys(result);
       }
     }
+    _cachedApiKeys = result; // 寫入快取
     return result;
   }
 

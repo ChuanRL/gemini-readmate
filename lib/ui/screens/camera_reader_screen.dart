@@ -272,14 +272,13 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
     if (_isConnecting || _state != ReaderState.scanning) return;
     await _captureAndSend();
   }
-
   /// 拍照並傳送給 Gemini
   Future<void> _captureAndSend() async {
     if (_controller == null || !_controller!.value.isInitialized) return;
 
     // 拍照前必須停止影像串流
     if (_isDetecting) {
-      await _controller!.stopImageStream();
+      // 修復 Android 15 CameraX 硬體死鎖：不要呼叫 stopImageStream 拆毀 Session，直接取消偵測旗標即可
       _isDetecting = false;
     }
 

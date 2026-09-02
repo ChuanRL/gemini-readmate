@@ -1,3 +1,4 @@
+import 'dart:typed_data';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
@@ -13,9 +14,8 @@ class RotationService {
   }
 
   static Map<String, dynamic> _isolateCreateThumbnail(Map<String, dynamic> args) {
-    final String imagePath = args['imagePath'];
+    final Uint8List bytes = args['imageBytes'];
     
-    final bytes = File(imagePath).readAsBytesSync();
     var decoded = img.decodeImage(bytes);
     if (decoded == null) return {'base64': ''};
     
@@ -43,14 +43,14 @@ class RotationService {
   }
 
   static Future<RotationResult> detectRotation({
-    required String imagePath,
+    required Uint8List imageBytes,
     required List<String> topModels,
     void Function(String)? onLog,
   }) async {
     onLog?.call('⚙️ [Phase 0] 產生降析度代理圖...');
     
     final Map<String, dynamic> thumbData = await Isolate.run(_createTask({
-      'imagePath': imagePath,
+      'imageBytes': imageBytes,
     }, _isolateCreateThumbnail));
     
     final base64Jpeg = thumbData['base64'] as String;

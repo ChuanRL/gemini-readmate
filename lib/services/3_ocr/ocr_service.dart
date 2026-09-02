@@ -17,24 +17,29 @@ class OcrService {
     final String systemInstruction = 
       'You are a precise multi-language OCR engine.\n\n'
       '[Execution Rules]\n'
-      '1. Identify and output the "Main Story Text" that drives the main narrative.\n'
-      '2. Focus on extracting core sentences with larger fonts that form complete meanings to ensure a clean reading text.\n'
-      '3. Wrap any titles with tags like this: {title}Title Content{title}.\n'
-      '4. Output [NO_TEXT] if the image is mostly illustrations with no clear story text.\n'
-      '5. Read column by column: Pay attention to column layouts and read one entire column before proceeding to the next.';
+      '1. You will receive an array of images. Each image is a cropped column/block of text from a page in reading order.\n'
+      '2. Identify and output the "Main Story Text" that drives the main narrative.\n'
+      '3. Focus on extracting core sentences with larger fonts that form complete meanings to ensure a clean reading text.\n'
+      '4. Wrap any titles with tags like this: {title}Title Content{title}.\n'
+      '5. Output [NO_TEXT] if an image is mostly illustrations with no clear story text.\n'
+      '6. You MUST output a valid JSON array of strings. Each string in the array corresponds exactly to the OCR result of one image in the same order. Example: ["Text from image 1", "[NO_TEXT]", "Text from image 3"]';
 
     final controller = StreamController<Map<String, dynamic>>();
 
-    Future<void> processChunksWithRateLimit() async {
-      
-      for (int i = 0; i < processedChunks.length; i++) {
-        String chunkBase64 = processedChunks[i];
-        if (chunkBase64.isEmpty) continue;
+    Future<void> processChunksBatch() async {
+      int batchSize = 20;
+      for (int i = 0; i < processedChunks.length; i += batchSize) {
+        int end = (i + batchSize < processedChunks.length) ? i + batchSize : processedChunks.length;
+        List<String> currentBatch = processedChunks.sublist(i, end);
+        
+        onLog?.call('⚡ 將 ${currentBatch.length} 張圖塊打包為單一請求發送 (Batch ${i ~/ batchSize + 1})...');
 
-        onLog?.call('🚀 發送 Chunk ${i + 1} / ${processedChunks.length}');
-
-        bool success = false;
-        List<Map<String, dynamic>> chunkBlocks = [];
+        List<Map<String, dynamic>> partsList = [];
+        for (int j = 0; j < currentBatch.length; j++) {
+          partsList.add({
+            "inlineData": {"mimeType": "image/jpeg", "data": currentBatch[j]}
+          });
+        }
 
         try {
           final response = await GeminiApiClient.executeVisionTask(
@@ -48,68 +53,54 @@ class OcrService {
               "contents": [
                 {
                   "role": "user",
-                  "parts": [
-                    {"inlineData": {"mimeType": "image/jpeg", "data": chunkBase64}}
-                  ]
+                  "parts": partsList
                 }
               ],
               "generationConfig": {
                 "temperature": 0.0,
-                "topP": 1.0,
-                "topK": 1,
-                "responseMimeType": "text/plain"
+                "responseMimeType": "application/json"
               }
             },
             onLog: onLog
           );
 
-          final List<dynamic>? candidates = response.data['candidates'];
-          if (candidates == null || candidates.isEmpty) {
-            throw Exception('API 沒有回傳 candidates 陣列，可能是模型拒絕回答或結構異常');
-          }
-          final content = candidates[0]['content'];
-          if (content == null) {
-            throw Exception('API 回傳的 candidates 缺乏 content');
-          }
-          final List<dynamic>? parts = content['parts'];
-          if (parts == null || parts.isEmpty) {
-            throw Exception('API 回傳的 content 缺乏 parts');
-          }
-          final String text = parts[0]['text']?.toString() ?? '';
+          final candidates = response.data['candidates'] as List<dynamic>?;
+          if (candidates == null || candidates.isEmpty) throw Exception('No candidates');
           
-          if (text.trim() == '[NO_TEXT]' || text.trim().isEmpty) {
-            onLog?.call('✅ Chunk ${i + 1} 辨識為無文字區域，已跳過');
-          } else {
-            chunkBlocks.add({
-              'block_type': text.contains('{title}') ? 'TITLE' : 'STORY_TEXT',
-              'text': text.replaceAll('{title}', '').trim()
-            });
-            success = true;
-            onLog?.call('✅ Chunk ${i + 1} 辨識成功');
+          final text = candidates[0]['content']['parts'][0]['text'] as String;
+          final List<dynamic> resultArray = jsonDecode(text);
+
+          for (int j = 0; j < resultArray.length; j++) {
+             String chunkText = resultArray[j].toString().trim();
+             List<Map<String, dynamic>> chunkBlocks = [];
+             if (chunkText != '[NO_TEXT]' && chunkText.isNotEmpty) {
+               chunkBlocks.add({
+                 'block_type': chunkText.contains('{title}') ? 'TITLE' : 'STORY_TEXT',
+                 'text': chunkText.replaceAll('{title}', '').trim()
+               });
+               onLog?.call('✅ Chunk ${i + j + 1} 解析成功');
+             } else {
+               onLog?.call('⚠️ Chunk ${i + j + 1} 判定為無文字，已略過');
+             }
+             
+             if (chunkBlocks.isNotEmpty) {
+               controller.add({
+                 'isBook': true,
+                 'blocks': chunkBlocks,
+                 'chunkIndex': i + j,
+                 'totalChunks': processedChunks.length
+               });
+             }
           }
         } catch (e) {
-          onLog?.call('❌ Chunk ${i + 1} 辨識失敗 ($e)');
-        }
-
-        if (chunkBlocks.isNotEmpty) {
-          controller.add({
-            'isBook': true,
-            'blocks': chunkBlocks,
-            'chunkIndex': i,
-            'totalChunks': processedChunks.length
-          });
-        }
-        
-        if (i < processedChunks.length - 1) {
-          onLog?.call('⏳ 等待 4.1 秒以符合 15 RPM 限制...');
-          await Future.delayed(const Duration(milliseconds: 4100));
+          onLog?.call('❌ 批次解析失敗 ($e)');
         }
       }
       
       controller.close();
     }
     
-    processChunksWithRateLimit();
+    processChunksBatch();
 
     yield* controller.stream;
   }

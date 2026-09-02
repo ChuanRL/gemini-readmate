@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'core/gemini_api_client.dart';
@@ -17,14 +18,17 @@ class GeminiService {
       final speedModels = await GeminiApiClient.discoverSpeedModel(onLog: onLog);
       final layoutModels = await GeminiApiClient.discoverLayoutModel(onLog: onLog);
 
+      // 統一讀取點：避免多次讀取硬碟造成 I/O 延遲
+      final Uint8List imageBytes = await File(imagePath).readAsBytes();
+
       final rotationResult = await RotationService.detectRotation(
-        imagePath: imagePath,
+        imageBytes: imageBytes,
         topModels: speedModels,
         onLog: onLog,
       );
 
       final cropResult = await CropService.performLayoutAndCrop(
-        imagePath: imagePath,
+        imageBytes: imageBytes,
         rotationResult: rotationResult,
         topModels: layoutModels,
         onLog: onLog,

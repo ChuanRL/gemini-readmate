@@ -1,3 +1,4 @@
+import 'dart:typed_data';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
@@ -13,10 +14,9 @@ class CropService {
   }
 
   static Map<String, dynamic> _isolatePhase15(Map<String, dynamic> args) {
-    final String imagePath = args['imagePath'];
+    final Uint8List bytes = args['imageBytes'];
     final int rotation = args['rotation'];
     
-    final bytes = File(imagePath).readAsBytesSync();
     var decoded = img.decodeImage(bytes);
     if (decoded == null) return {'base64': '', 'w': 1000, 'h': 1000};
     
@@ -48,13 +48,12 @@ class CropService {
   }
 
   static List<String> _isolatePhase25(Map<String, dynamic> args) {
-    final String imagePath = args['imagePath'];
+    final Uint8List bytes = args['imageBytes'];
     final List<List<int>> modelTextBoxes = args['modelTextBoxes'];
     final int rotOrigH = args['rotOrigH'];
     final int rotOrigW = args['rotOrigW'];
     final int rotation = args['rotation'];
 
-    final bytes = File(imagePath).readAsBytesSync();
     var decoded = img.decodeImage(bytes);
     if (decoded == null) return [];
     
@@ -91,21 +90,30 @@ class CropService {
        if (cropW <= 0 || cropH <= 0) continue;
        
        var cropped = img.copyCrop(decoded, x: xminRot, y: yminRot, width: cropW, height: cropH);
-       chunks.add(base64Encode(img.encodeJpg(cropped, quality: 90)));
+       
+       if (cropped.width > 1024 || cropped.height > 1024) {
+         if (cropped.width > cropped.height) {
+           cropped = img.copyResize(cropped, width: 1024);
+         } else {
+           cropped = img.copyResize(cropped, height: 1024);
+         }
+       }
+       
+       chunks.add(base64Encode(img.encodeJpg(cropped, quality: 80)));
     }
     return chunks;
   }
 
   static Future<CropResult> performLayoutAndCrop({
-    required String imagePath,
+    required Uint8List imageBytes,
     required RotationResult rotationResult,
     required List<String> topModels,
     void Function(String)? onLog,
   }) async {
-    onLog?.call('⏳ [Phase 1.5] 裁切與生成 Proxy Image (旋轉 ${rotationResult.degrees} 度)...');
+    onLog?.call('⏳ [Phase 1.5] 產生 Proxy Image (轉 ${rotationResult.degrees} 度)...');
     
     final Map<String, dynamic> proxyData = await Isolate.run(_createTask({
-      'imagePath': imagePath,
+      'imageBytes': imageBytes,
       'rotation': rotationResult.degrees,
     }, _isolatePhase15));
     
@@ -114,10 +122,10 @@ class CropService {
     final int rotOrigH = proxyData['h'];
 
     if (rotatedBase64.isEmpty) {
-      throw Exception('Phase 1.5 圖片解碼失敗');
+      throw Exception('Phase 1.5 影像解碼失敗');
     }
 
-    onLog?.call('⏳ [Phase 2] OCR Layout: 取得版面資訊...');
+    onLog?.call('⏳ [Phase 2] OCR Layout: 取得排版資訊...');
     
     final String phase2InstructionText = '''Role: Expert OCR Layout Engine
 Task: Extract bounding boxes for text blocks and sort them by correct reading sequence.
@@ -185,7 +193,7 @@ Respond ONLY with JSON using coordinate ranges 0 to 1000.
     }
 
     if (modelTextBoxes.isEmpty) {
-      onLog?.call('⚠️ Layout 模型未回傳任何區塊，預設全圖裁切');
+      onLog?.call('⚠️ Layout 模型回傳空範圍，預設全圖');
       modelTextBoxes.add([0, 0, 1000, 1000]);
     } else {
       onLog?.call('✅ Layout 解析完成，共切出 ${modelTextBoxes.length} 個區塊。');
@@ -194,10 +202,10 @@ Respond ONLY with JSON using coordinate ranges 0 to 1000.
       }
     }
 
-    onLog?.call('🔄 [Phase 2.5] 進行 ${modelTextBoxes.length} 個區塊的高解析度原圖裁切...');
+    onLog?.call('🔄 [Phase 2.5] 進行 ${modelTextBoxes.length} 個區塊實體裁切與縮放...');
     
     final List<String> processedChunks = await Isolate.run(_createTask({
-      'imagePath': imagePath,
+      'imageBytes': imageBytes,
       'modelTextBoxes': modelTextBoxes,
       'rotOrigH': rotOrigH,
       'rotOrigW': rotOrigW,
