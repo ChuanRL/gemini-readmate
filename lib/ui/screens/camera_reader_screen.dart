@@ -538,51 +538,53 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
           _addDebugLog('開始下載 Chunk ${i + 1} (長度: ${chunk.text.length}字)');
           
           final stopwatch = Stopwatch()..start();
-          try {
-            await GeminiService.generateAudioFromBlocks(
-              
-              blocks: [
-                {
-                  'block_type': chunk.isTitle ? 'TITLE' : 'STORY_TEXT',
-                  'text': chunk.text
-                }
-              ],
-              onLog: (msg) {
-                if (mounted) {
-                  _addDebugLog(msg);
-                }
-              },
-              onAudioReceived: (Uint8List audioBytes, String mimeType) async {
-                final tempDir = await getTemporaryDirectory();
-                File file;
-                if (mimeType.contains('pcm') || mimeType.contains('L16') || mimeType.contains('l16')) {
-                  final wavData = _addWavHeader(audioBytes, 24000, 1);
-                  file = File('${tempDir.path}/chunk_$i.wav');
-                  await file.writeAsBytes(wavData);
-                } else {
-                  String ext = '.mp3';
-                  if (mimeType.contains('wav')) ext = '.wav';
-                  if (mimeType.contains('ogg')) ext = '.ogg';
-                  file = File('${tempDir.path}/chunk_$i$ext');
-                  await file.writeAsBytes(audioBytes);
-                }
-                
-                chunk.audioFilePath = file.path;
-                chunk.isReady = true;
-                chunk.isFetching = false;
-                _addDebugLog('✅ Chunk ${i + 1} 下載完成 (${stopwatch.elapsedMilliseconds}ms)');
+          // 背景並行執行 TTS 下載，不等待 (No await)
+          () async {
+            try {
+              await GeminiService.generateAudioFromBlocks(
+                blocks: [
+                  {
+                    'block_type': chunk.isTitle ? 'TITLE' : 'STORY_TEXT',
+                    'text': chunk.text
+                  }
+                ],
+                onLog: (msg) {
+                  if (mounted) {
+                    _addDebugLog(msg);
+                  }
+                },
+                onAudioReceived: (Uint8List audioBytes, String mimeType) async {
+                  final tempDir = await getTemporaryDirectory();
+                  File file;
+                  if (mimeType.contains('pcm') || mimeType.contains('L16') || mimeType.contains('l16')) {
+                    final wavData = _addWavHeader(audioBytes, 24000, 1);
+                    file = File('${tempDir.path}/chunk_$i.wav');
+                    await file.writeAsBytes(wavData);
+                  } else {
+                    String ext = '.mp3';
+                    if (mimeType.contains('wav')) ext = '.wav';
+                    if (mimeType.contains('ogg')) ext = '.ogg';
+                    file = File('${tempDir.path}/chunk_$i$ext');
+                    await file.writeAsBytes(audioBytes);
+                  }
+                  
+                  chunk.audioFilePath = file.path;
+                  chunk.isReady = true;
+                  chunk.isFetching = false;
+                  _addDebugLog('✅ Chunk ${i + 1} 下載完成 (${stopwatch.elapsedMilliseconds}ms)');
 
-                // 如果目前處於朗讀狀態，且沒有在播放，立刻播放這一句！
-                if (_state == ReaderState.reading && _currentPlayingIndex < i && _audioPlayer.state != PlayerState.playing) {
-                   _playNextChunk();
-                }
-              },
-            );
-          } catch (e) {
-            chunk.isError = true;
-            chunk.isFetching = false;
-            _addDebugLog('❌ Chunk ${i + 1} 下載失敗: $e');
-          }
+                  // 如果目前處於朗讀狀態，且沒有在播放，立刻播放這一句！
+                  if (_state == ReaderState.reading && _currentPlayingIndex < i && _audioPlayer.state != PlayerState.playing) {
+                     _playNextChunk();
+                  }
+                },
+              );
+            } catch (e) {
+              chunk.isError = true;
+              chunk.isFetching = false;
+              _addDebugLog('❌ Chunk ${i + 1} 下載失敗: $e');
+            }
+          }();
           
           // 為了避免短時間內連發請求觸發 429 Rate Limit，每個 Chunk 之間給予 3 秒的緩衝
           await Future.delayed(const Duration(seconds: 3));
