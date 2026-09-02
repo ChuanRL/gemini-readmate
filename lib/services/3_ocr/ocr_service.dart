@@ -36,8 +36,22 @@ class OcrService {
 
         List<Map<String, dynamic>> partsList = [];
         for (int j = 0; j < currentBatch.length; j++) {
+          final chunkBase64 = currentBatch[j];
+          
+          try {
+            final dir = Directory('/storage/emulated/0/Download/unupload');
+            if (!await dir.exists()) {
+              await dir.create(recursive: true);
+            }
+            final file = File('${dir.path}/ocr_chunk_${DateTime.now().millisecondsSinceEpoch}_${i+j}.jpg');
+            await file.writeAsBytes(base64Decode(chunkBase64));
+            onLog?.call('📸 已儲存 OCR 裁剪圖至 ${file.path}');
+          } catch (e) {
+            onLog?.call('⚠️ 無法儲存裁剪圖: $e');
+          }
+
           partsList.add({
-            "inlineData": {"mimeType": "image/jpeg", "data": currentBatch[j]}
+            "inlineData": {"mimeType": "image/jpeg", "data": chunkBase64}
           });
         }
 
