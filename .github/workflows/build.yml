@@ -117,6 +117,16 @@ jobs:
           python3 patch_manifest.py
           
           # Generate dummy native strings.xml so Android 13+ OS detects the languages
+          # 1. Create base default strings.xml to prevent Lint 'ExtraTranslation' error
+          mkdir -p "android/app/src/main/res/values"
+          cat << XML > "android/app/src/main/res/values/strings.xml"
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="dummy_for_language_picker">locale_trigger</string>
+          </resources>
+          XML
+          
+          # 2. Create strings.xml for each language
           for lang in zh-TW zh-HK zh-CN zh en-US en ja ko id vi th hi bn es fr de pt it ar sw; do
             if [[ $lang == *"-"* ]]; then
               android_lang=$(echo "$lang" | sed 's/-/-r/')
