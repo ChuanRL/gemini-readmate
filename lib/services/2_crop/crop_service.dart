@@ -134,7 +134,8 @@ Task: Extract bounding boxes for text blocks and sort them by correct reading se
 1. Establish Boundaries: Pay attention to column direction. Treat distinct columns as completely separate regions. Stop expanding boxes at column gaps or illustrations.
 2. Group Text: Within the same column, merge adjacent text into a single bounding box.
 3. Absorb Titles: Always merge a title and its body text into one single bounding box.
-4. Sequence: Order the boxes according to the natural reading flow.
+4. Ignore Noise: Strictly ignore page numbers. Do NOT create bounding boxes for them.
+5. Sequence: Order the boxes according to the natural reading flow.
 
 [Output Format]
 Respond ONLY with JSON using coordinate ranges 0 to 1000.
@@ -193,10 +194,87 @@ Respond ONLY with JSON using coordinate ranges 0 to 1000.
     }
 
     if (modelTextBoxes.isEmpty) {
-      onLog?.call('⚠️ Layout 模型回傳空範圍，預設全圖');
+      onLog?.call('⚠️ Layout 模型回傳空陣列，預設全圖');
       modelTextBoxes.add([0, 0, 1000, 1000]);
     } else {
-      onLog?.call('✅ Layout 解析完成，共切出 ${modelTextBoxes.length} 個區塊。');
+      // --- [新增防護：雙重防護演算法 (Merge & Clip)] ---
+      if (modelTextBoxes.length > 1) {
+        bool changed = true;
+        while (changed) {
+          changed = false;
+          List<List<int>> newBoxes = [];
+          List<bool> merged = List.filled(modelTextBoxes.length, false);
+          
+          for (int i = 0; i < modelTextBoxes.length; i++) {
+            if (merged[i]) continue;
+            
+            bool thisMerged = false;
+            for (int j = i + 1; j < modelTextBoxes.length; j++) {
+              if (merged[j]) continue;
+              
+              final b1 = modelTextBoxes[i];
+              final b2 = modelTextBoxes[j];
+              
+              int area1 = (b1[2] - b1[0]).abs() * (b1[3] - b1[1]).abs();
+              int area2 = (b2[2] - b2[0]).abs() * (b2[3] - b2[1]).abs();
+              
+              int interYMin = b1[0] > b2[0] ? b1[0] : b2[0];
+              int interXMin = b1[1] > b2[1] ? b1[1] : b2[1];
+              int interYMax = b1[2] < b2[2] ? b1[2] : b2[2];
+              int interXMax = b1[3] < b2[3] ? b1[3] : b2[3];
+              
+              int interArea = 0;
+              if (interYMax > interYMin && interXMax > interXMin) {
+                interArea = (interYMax - interYMin) * (interXMax - interXMin);
+              }
+              
+              if (interArea > 0) {
+                bool is1Small = area1 < area2 * 0.3;
+                bool is2Small = area2 < area1 * 0.3;
+                
+                if ((is1Small && interArea > area1 * 0.4) || (is2Small && interArea > area2 * 0.4)) {
+                  // 防護一：標題聯集合併
+                  newBoxes.add([
+                    b1[0] < b2[0] ? b1[0] : b2[0],
+                    b1[1] < b2[1] ? b1[1] : b2[1],
+                    b1[2] > b2[2] ? b1[2] : b2[2],
+                    b1[3] > b2[3] ? b1[3] : b2[3]
+                  ]);
+                  merged[i] = true;
+                  merged[j] = true;
+                  thisMerged = true;
+                  changed = true;
+                  onLog?.call('🛠️ [防護機制] 觸發標題聯集合併！');
+                  break;
+                } else {
+                  // 防護二：相鄰大框去重疊 (Clipping)
+                  bool isB1Right = b1[1] > b2[1];
+                  if (isB1Right) {
+                     if (b2[3] > b1[1]) {
+                       b2[3] = b1[1]; 
+                       onLog?.call('✂️ [防護機制] 去重疊裁切：退縮左框 (Box ${j+1}) 右邊界');
+                     }
+                  } else {
+                     if (b1[3] > b2[1]) {
+                       b1[3] = b2[1]; 
+                       onLog?.call('✂️ [防護機制] 去重疊裁切：退縮左框 (Box ${i+1}) 右邊界');
+                     }
+                  }
+                }
+              }
+            }
+            if (!thisMerged && !merged[i]) {
+              newBoxes.add(modelTextBoxes[i]);
+            }
+          }
+          if (changed) {
+            modelTextBoxes = newBoxes;
+          }
+        }
+      }
+      // --- [新增防護結束] ---
+
+      onLog?.call('✅ Layout 解析完成，共 ${modelTextBoxes.length} 個區塊。');
       for (int i = 0; i < modelTextBoxes.length; i++) {
         onLog?.call('   - Box ${i + 1}: ${modelTextBoxes[i]}');
       }

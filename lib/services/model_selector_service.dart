@@ -37,12 +37,17 @@ class ModelSelectorService {
   static double _calculateSpeedScore(Map<String, dynamic> modelJson) {
     final String name = (modelJson['name'] ?? '').toString().toLowerCase();
     
-    double score = _extractVersion(name) * 1000.0; 
+    double version = _extractVersion(name);
+    double majorVersion = version.floorToDouble();
+    double minorVersion = (version - majorVersion) * 10.0;
     
-    if (name.contains('flash')) score += 100.0;
-    if (name.contains('lite')) score += 600.0; // lite 最優先
-
-    if (name.contains('pro')) score -= 5000.0;   
+    double score = majorVersion * 1000000.0; 
+    
+    if (name.contains('lite')) score += 500000.0;
+    else if (name.contains('flash')) score += 300000.0;
+    else if (name.contains('pro')) score += 100000.0;
+    
+    score += minorVersion * 1000.0;
     
     if (name.contains('preview') || name.contains('experimental')) {
       score -= 300.0;
@@ -65,7 +70,7 @@ class ModelSelectorService {
     } else if (name.contains('pro')) {
       score += 300000.0;
     } else if (name.contains('lite')) {
-      score += 100000.0; // lite 被降級
+      score += 100000.0; // lite penalty for layout
     }
     
     score += minorVersion * 1000.0;
@@ -74,9 +79,6 @@ class ModelSelectorService {
       score -= 300.0;
     }
     
-    if (version == maxVersion && maxVersion > 0) {
-      score -= 2000000.0;
-    }
     return score;
   }
 
@@ -147,15 +149,15 @@ class ModelSelectorService {
       var sortedKeys = scoredModels.keys.toList()
         ..sort((a, b) => scoredModels[b]!.compareTo(scoredModels[a]!));
       
-      final top3 = sortedKeys.take(3).toList();
+      final topList = sortedKeys;
       
-      final msg = "🧠 [Model Selection] Task: $taskName | Top 1: ${top3.first} (Score: ${scoredModels[top3.first]})";
+      final msg = "🧠 [Model Selection] Task: $taskName | Top 1: ${topList.first} (Score: ${scoredModels[topList.first]})";
       onLog?.call(msg);
       
-      if (top3.length > 1) {
-        onLog?.call("   - Fallback: ${top3.skip(1).join(', ')}");
+      if (topList.length > 1) {
+        onLog?.call("   - Fallback: ${topList.skip(1).join(', ')}");
       }
-      return top3;
+      return topList;
     }
     throw Exception('找不到適用的 $taskName 模型');
   }

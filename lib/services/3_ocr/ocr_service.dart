@@ -17,12 +17,11 @@ class OcrService {
     final String systemInstruction = 
       'You are a precise multi-language OCR engine.\n\n'
       '[Execution Rules]\n'
-      '1. You will receive an array of images. Each image is a cropped column/block of text from a page in reading order.\n'
-      '2. Identify and output the "Main Story Text" that drives the main narrative.\n'
-      '3. Focus on extracting core sentences with larger fonts that form complete meanings to ensure a clean reading text.\n'
-      '4. Wrap any titles with tags like this: {title}Title Content{title}.\n'
-      '5. Output [NO_TEXT] if an image is mostly illustrations with no clear story text.\n'
-      '6. You MUST output a valid JSON array of strings. Each string in the array corresponds exactly to the OCR result of one image in the same order. Example: ["Text from image 1", "[NO_TEXT]", "Text from image 3"]';
+      '1. Exact Transcription: Transcribe the text from the images word for word in reading order.\n'
+      '2. ZERO HALLUCINATION: Transcribe only the visible characters. If a sentence is cut off or incomplete, output only the visible parts. Do not guess or make up stories.\n'
+      '3. Wrap any titles with tags like this: {title}Title Content{title}.\n'
+      '4. Output [NO_TEXT] if an image contains only illustrations and no readable text.\n'
+      '5. You MUST output a valid JSON array of strings. Each string in the array corresponds exactly to the OCR result of one image in the same order. Example: ["Text from image 1", "[NO_TEXT]", "Text from image 3"]';
 
     final controller = StreamController<Map<String, dynamic>>();
 

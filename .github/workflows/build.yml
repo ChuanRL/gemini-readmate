@@ -116,6 +116,22 @@ jobs:
           EOF
           python3 patch_manifest.py
           
+          # Generate dummy native strings.xml so Android 13+ OS detects the languages
+          for lang in zh-TW zh-HK zh-CN zh en-US en ja ko id vi th hi bn es fr de pt it ar sw; do
+            if [[ $lang == *"-"* ]]; then
+              android_lang=$(echo "$lang" | sed 's/-/-r/')
+            else
+              android_lang=$lang
+            fi
+            mkdir -p "android/app/src/main/res/values-$android_lang"
+            cat << XML > "android/app/src/main/res/values-$android_lang/strings.xml"
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="dummy_for_language_picker">locale_trigger</string>
+          </resources>
+          XML
+          done
+          
       - name: Setup Keystore
         run: |
           cp debug.keystore android/app/debug.keystore

@@ -62,11 +62,11 @@ class RotationService {
     
     final phase1Instruction = 
       'Analyze the orientation of this book page or document.\n'
-      '1. The user took this photo top-down on a desk, so the camera\'s hardware orientation might be completely wrong. Ignore any assumptions about the image\'s current rotation.\n'
-      '2. First, determine if this image actually contains a book, document, or readable text. Set "is_document" to true if it does, false if it is just a random photo (like a face, scenery, or blank wall).\n'
-      '3. Carefully observe the characters (whether Latin, Arabic, Hebrew, vertical/horizontal Chinese, etc.), their natural baseline, and the physical page boundaries.\n'
-      '4. Determine how many degrees CLOCKWISE (from 0 to 359) this image MUST be rotated so that the text characters are standing perfectly upright on their feet and the page is naturally readable.\n'
-      'Output JSON exactly like this: {"is_document": true, "rotation_needed_degrees": 90}';
+      '1. Determine if this image contains a book, document, or readable text. Set "is_document" to true if it does.\n'
+      '2. Carefully observe the characters and their natural baselines.\n'
+      '3. Calculate the exact clockwise angle (0 to 359) required to make the text perfectly upright. We need precise deskew alignment to ensure accurate bounding boxes.\n'
+      '4. Output the exact integer. For example, output 14 for a slight tilt, or 0 for a perfectly straight image.\n'
+      'Output JSON exactly like this: {"is_document": true, "rotation_needed_degrees": <exact_integer>}';
 
     int detectedRotation = 0;
     try {

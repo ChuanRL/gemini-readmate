@@ -12,6 +12,7 @@ class GeminiApiClient {
   
   static int _ocrKeyIndex = 0;
   static int _ttsKeyIndex = 0;
+  static Map<String, DateTime> _exhaustedModelsCooldown = {};
 
   static String getBaseUrl() {
     final custom = StorageService.getBaseUrl();
@@ -164,19 +165,41 @@ class GeminiApiClient {
 
       for (int i = 0; i < topModels.length; i++) {
         final modelName = topModels[i];
+        final String cooldownKey = '$apiKey:$modelName';
+        
+        final cooldownUntil = _exhaustedModelsCooldown[cooldownKey];
+        if (cooldownUntil != null && DateTime.now().isBefore(cooldownUntil)) {
+          onLog?.call('⏭️ [$modelName] 處於冷卻期 (至 ${cooldownUntil.hour}:${cooldownUntil.minute.toString().padLeft(2, '0')})，直接跳過');
+          continue;
+        }
+
         final url = Uri.parse('$baseUrl/models/$modelName:generateContent?key=$apiKey');
+        
+        // Handle Gemini 3.8 Flash breaking changes (remove parameters)
+        Map<String, dynamic> requestData = data;
+        if (modelName.contains('gemini-3.8') || modelName.contains('gemini-4')) {
+          if (data.containsKey('generationConfig')) {
+            requestData = Map<String, dynamic>.from(data);
+            Map<String, dynamic> genConfig = Map<String, dynamic>.from(data['generationConfig']);
+            genConfig.remove('temperature');
+            genConfig.remove('top_p');
+            genConfig.remove('top_k');
+            genConfig.remove('thinking_budget');
+            requestData['generationConfig'] = genConfig;
+          }
+        }
         
         int retries = 0;
         while (retries < 3) {
           try {
-            return await dio.post(url.toString(), cancelToken: cancelToken, data: data);
+            return await dio.post(url.toString(), cancelToken: cancelToken, data: requestData);
           } catch (e) {
             final isServerError = e.toString().contains('503');
             final isRateLimit = e.toString().contains('429');
             
             if (isRateLimit && retries == 2) {
-              onLog?.call('⚠️ [$modelName] 已達 429 限制。');
-              // 既然模型 429 了，就不重試這個模型了，直接 break 切換下一個模型
+              onLog?.call('⚠️ [$modelName] 已達 429。進入 60 分鐘冷卻期。');
+              _exhaustedModelsCooldown[cooldownKey] = DateTime.now().add(const Duration(minutes: 60));
               break; 
             }
 
@@ -186,13 +209,13 @@ class GeminiApiClient {
               retries++;
               continue;
             }
-            onLog?.call('❌ [$modelName] 嚴重錯誤: $e');
+            onLog?.call('❌ [$modelName] 異常: $e');
             break;
           }
         }
         
         if (i < topModels.length - 1) {
-          onLog?.call('⏭️ 降級使用備用模型 ${topModels[i + 1]}...');
+          onLog?.call('🔄 嘗試使用備援模型 ${topModels[i + 1]}...');
         }
       }
       
