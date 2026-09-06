@@ -28,13 +28,13 @@ class CropService {
     int origH = decoded.height;
     int targetW = origW;
     int targetH = origH;
-    if (origW > 1024 || origH > 1024) {
+    if (origW > 1920 || origH > 1920) {
       if (origW > origH) {
-        targetW = 1024;
-        targetH = (origH * (1024 / origW)).toInt();
+        targetW = 1920;
+        targetH = (origH * (1920 / origW)).toInt();
       } else {
-        targetH = 1024;
-        targetW = (origW * (1024 / origH)).toInt();
+        targetH = 1920;
+        targetW = (origW * (1920 / origH)).toInt();
       }
     }
     
@@ -91,11 +91,11 @@ class CropService {
        
        var cropped = img.copyCrop(decoded, x: xminRot, y: yminRot, width: cropW, height: cropH);
        
-       if (cropped.width > 1024 || cropped.height > 1024) {
+       if (cropped.width > 1920 || cropped.height > 1920) {
          if (cropped.width > cropped.height) {
-           cropped = img.copyResize(cropped, width: 1024);
+           cropped = img.copyResize(cropped, width: 1920);
          } else {
-           cropped = img.copyResize(cropped, height: 1024);
+           cropped = img.copyResize(cropped, height: 1920);
          }
        }
        

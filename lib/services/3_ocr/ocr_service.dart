@@ -38,7 +38,7 @@ class OcrService {
           final chunkBase64 = currentBatch[j];
           
           try {
-            final dir = Directory('/storage/emulated/0/Download/unupload');
+            final dir = Directory('/storage/emulated/0/Download/noupload');
             if (!await dir.exists()) {
               await dir.create(recursive: true);
             }

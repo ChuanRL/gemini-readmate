@@ -3,7 +3,8 @@ import 'dart:math';
 class ModelSelectorService {
   static const List<String> _visionBlacklist = [
     'tts', 'image', 'transcribe', 'audio', 'customtools', 'omni', 'embed', 
-    'imagen', 'veo', '8b', 'nano', 'thinking', 'robotics'
+    'imagen', 'veo', '8b', 'nano', 'thinking', 'robotics',
+    'lyria', 'deep-research', 'gemma'
   ];
 
   static double _extractVersion(String modelName) {
@@ -77,6 +78,10 @@ class ModelSelectorService {
 
     if (name.contains('preview') || name.contains('experimental')) {
       score -= 300.0;
+    }
+    
+    if (version == maxVersion) {
+      score -= 2000000.0;
     }
     
     return score;
