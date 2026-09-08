@@ -1,3 +1,4 @@
+import 'dart:math';
 import 'package:dio/dio.dart';
 import '../storage_service.dart';
 import '../model_selector_service.dart';
@@ -190,29 +191,67 @@ class GeminiApiClient {
         }
         
         int retries = 0;
-        while (retries < 3) {
+        int maxRetries = 5;
+        while (retries < maxRetries) {
           try {
             return await dio.post(url.toString(), cancelToken: cancelToken, data: requestData);
           } catch (e) {
             final isServerError = e.toString().contains('503');
             final isRateLimit = e.toString().contains('429');
             
-            if (isRateLimit && retries == 2) {
-              onLog?.call('⚠️ [$modelName] 已達 429。進入 60 分鐘冷卻期。');
-              _exhaustedModelsCooldown[cooldownKey] = DateTime.now().add(const Duration(minutes: 60));
-              break; 
+            String errMsg = '';
+            if (e is DioException && e.response?.data != null) {
+              try {
+                if (e.response!.data is Map) {
+                  final errData = e.response!.data['error'] ?? {};
+                  errMsg = '${errData['message']} ${errData['details'] ?? ''}'.toLowerCase();
+                }
+              } catch (_) {}
             }
-
-            if ((isServerError || isRateLimit) && retries < 2) {
-              onLog?.call('⏳ [$modelName] 遇到 ${isServerError ? '503' : '429'}，等待 4 秒後重試 (${retries + 1}/3)...');
-              await Future.delayed(const Duration(seconds: 4));
+            
+            if (isRateLimit || isServerError) {
+              bool isRpdLimit = errMsg.contains('perday') || errMsg.contains('resource has been exhausted') || errMsg.contains('check quota');
+              
+              if (isRpdLimit) {
+                onLog?.call('⚠️ [$modelName] 已達 429 (每日額度耗盡)。進入 60 分鐘冷卻期並切換備位模型。');
+                _exhaustedModelsCooldown[cooldownKey] = DateTime.now().add(const Duration(minutes: 60));
+                break; // True exhaustion: Break to fallback
+              }
+              
+              // False exhaustion (RPM/503): Aggressive Exponential Backoff with Jitter
               retries++;
-              continue;
+              if (retries >= maxRetries) {
+                onLog?.call('❌ [$modelName] 假性耗盡重試 $maxRetries 次失敗，放棄並切換備位模型。');
+                break; // 盡了全力還是失敗，只好換模型
+              }
+              
+              int baseDelayMs;
+              if (modelName.contains('lite')) {
+                 // Lite (15 RPM): Faster retries. 1s, 2s, 4s, 8s, 16s
+                 baseDelayMs = 1000 * pow(2, retries - 1).toInt();
+              } else {
+                 // Flash/TTS (3-5 RPM): Slower retries. 3s, 6s, 12s, 24s, 30s
+                 baseDelayMs = 3000 * pow(2, retries - 1).toInt();
+              }
+              
+              // Cap at 30 seconds
+              if (baseDelayMs > 30000) baseDelayMs = 30000;
+              
+              // Add Jitter (0 to 1000 ms)
+              int jitter = Random().nextInt(1000);
+              int totalDelayMs = baseDelayMs + jitter;
+              
+              onLog?.call('⏳ [$modelName] 遇到假性額度耗盡/擁塞 (${isServerError ? '503' : '429'})。為保護兒童閱讀體驗，啟動 Jitter 指數重試 (${totalDelayMs/1000} 秒後，第 $retries/$maxRetries 次)...');
+              
+              await Future.delayed(Duration(milliseconds: totalDelayMs));
+              continue; // 繼續 Retry
             }
+            
             onLog?.call('❌ [$modelName] 異常: $e');
             break;
           }
         }
+        
         
         if (i < topModels.length - 1) {
           onLog?.call('🔄 嘗試使用備援模型 ${topModels[i + 1]}...');

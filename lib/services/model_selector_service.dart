@@ -3,8 +3,8 @@ import 'dart:math';
 class ModelSelectorService {
   static const List<String> _visionBlacklist = [
     'tts', 'image', 'transcribe', 'audio', 'customtools', 'omni', 'embed', 
-    'imagen', 'veo', '8b', 'nano', 'thinking', 'robotics',
-    'lyria', 'deep-research', 'gemma'
+    'veo', 'thinking', 'robotics', 'lyria', 'deep-research', 'gemma',
+    'pro', 'antigravity', 'computer'
   ];
 
   static double _extractVersion(String modelName) {
@@ -26,9 +26,10 @@ class ModelSelectorService {
       if (name.contains(badWord)) return false;
     }
 
-    // 當填寫 3 把 (含) 以上 API Key 時，封印 2.X 模型
-    if (validKeyCount >= 3) {
-      if (name.contains('gemini-2') || name.contains('gemini-1')) return false;
+    // 根據 2026 年最新配額，gemini-1 與 gemini-2 (2.0) 的免費額度已被清零 (0/0/0)
+    // 但 gemini-2.5 仍有配額，因此我們精準剔除 1.x 與 2.0
+    if (name.contains('gemini-1') || name.contains('gemini-2.0') || name.contains('gemini-2-')) {
+      return false;
     }
     
     return true;
@@ -46,7 +47,6 @@ class ModelSelectorService {
     
     if (name.contains('lite')) score += 500000.0;
     else if (name.contains('flash')) score += 300000.0;
-    else if (name.contains('pro')) score += 100000.0;
     
     score += minorVersion * 1000.0;
     
@@ -68,8 +68,6 @@ class ModelSelectorService {
     
     if (name.contains('flash') && !name.contains('lite')) {
       score += 500000.0;
-    } else if (name.contains('pro')) {
-      score += 300000.0;
     } else if (name.contains('lite')) {
       score += 100000.0; // lite penalty for layout
     }
@@ -136,6 +134,8 @@ class ModelSelectorService {
       
       // 純淨過濾：必須包含 tts
       if (!name.contains('tts')) continue;
+      if (name.contains('pro')) continue; // 排除 PRO 模型
+      if (name.contains('gemini-1') || name.contains('gemini-2.0') || name.contains('gemini-2-')) continue; // 排除已死亡的免費額度模型
 
       final modelName = name.replaceFirst('models/', '');
       double score = _extractVersion(modelName);
@@ -156,7 +156,7 @@ class ModelSelectorService {
       
       final topList = sortedKeys;
       
-      final msg = "🧠 [Model Selection] Task: $taskName | Top 1: ${topList.first} (Score: ${scoredModels[topList.first]})";
+      final msg = "⚙️ [Model Selection] Task: $taskName | Top 1: ${topList.first} (Score: ${scoredModels[topList.first]})";
       onLog?.call(msg);
       
       if (topList.length > 1) {
@@ -164,6 +164,6 @@ class ModelSelectorService {
       }
       return topList;
     }
-    throw Exception('找不到適用的 $taskName 模型');
+    throw Exception('No suitable model found for $taskName');
   }
 }

@@ -15,13 +15,13 @@ class OcrService {
     onLog?.call('⚙️ [Phase 3] 啟動細部 OCR 提取，共 ${processedChunks.length} 塊');
     
     final String systemInstruction = 
-      'You are a precise multi-language OCR engine.\n\n'
-      '[Execution Rules]\n'
-      '1. Exact Transcription: Transcribe the text from the images word for word in reading order.\n'
-      '2. ZERO HALLUCINATION: Transcribe only the visible characters. If a sentence is cut off or incomplete, output only the visible parts. Do not guess or make up stories.\n'
-      '3. Wrap any titles with tags like this: {title}Title Content{title}.\n'
-      '4. Output [NO_TEXT] if an image contains only illustrations and no readable text.\n'
-      '5. You MUST output a valid JSON array of strings. Each string in the array corresponds exactly to the OCR result of one image in the same order. Example: ["Text from image 1", "[NO_TEXT]", "Text from image 3"]';
+      'You are a pure Text Extractor.\n\n'
+      '[Rules]\n'
+      '1. Extract ONLY the main textual words and characters.\n'
+      '2. Transcribe exactly what you see. Maintain the exact visible text even if it is grammatically incomplete.\n'
+      '3. Wrap main titles with {title} tags. Example: {title}Title{title}\n'
+      '4. Output [NO_TEXT] if the input has no readable text.\n'
+      '5. Output your final result as a strict JSON array of strings matching the input sequence. Example: ["text", "[NO_TEXT]"]';
 
     final controller = StreamController<Map<String, dynamic>>();
 
