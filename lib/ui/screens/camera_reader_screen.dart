@@ -54,11 +54,18 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
   List<_AudioChunk> _chunks = [];
   int _currentPlayingIndex = -1;
   bool _isPrefetching = false;
+  
+  final ScrollController _logScrollController = ScrollController();
 
   void _addDebugLog(String log) {
     if (mounted) {
       setState(() {
         _debugLogs += '${DateTime.now().toIso8601String().substring(11, 19)} $log\n';
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (_logScrollController.hasClients) {
+          _logScrollController.jumpTo(_logScrollController.position.maxScrollExtent);
+        }
       });
     }
   }
@@ -670,6 +677,7 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
     }
     _controller?.dispose();
     _audioPlayer.dispose();
+    _logScrollController.dispose();
     GeminiService.cancelRequest();
     super.dispose();
   }
@@ -746,6 +754,7 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
                       ),
                     )
                   : SingleChildScrollView(
+                      controller: _logScrollController,
                       padding: const EdgeInsets.all(24),
                       child: Column(
                         mainAxisAlignment: MainAxisAlignment.center,
