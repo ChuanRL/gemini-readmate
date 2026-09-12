@@ -184,14 +184,6 @@ jobs:
           echo "APK_NAME=$APK_NAME" >> $GITHUB_ENV
           echo "VERSION=$VERSION" >> $GITHUB_ENV
           
-      - name: Upload APK
-        uses: actions/upload-artifact@v7
-        continue-on-error: true
-        with:
-          name: GeminiReadMate-APK
-          path: build/app/outputs/flutter-apk/${{ env.APK_NAME }}
-          retention-days: 1
-        
       - name: Create Release and Upload APK
         uses: softprops/action-gh-release@v3
         with:
