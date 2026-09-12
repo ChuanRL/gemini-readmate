@@ -538,9 +538,12 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
           _addDebugLog('開始下載 Chunk ${i + 1} (長度: ${chunk.text.length}字)');
           
           final stopwatch = Stopwatch()..start();
-          // 背景並行執行 TTS 下載，不等待 (No await)
+          // 呼叫語音 TTS 背景服務 (No await)
           () async {
             try {
+              final savedPrompt = StorageService.getPrompt();
+              final defaultPrompt = AppLocalizations.of(context)!.settings_prompt_example;
+              final userPrompt = savedPrompt.isNotEmpty ? savedPrompt : defaultPrompt;
               await GeminiService.generateAudioFromBlocks(
                 blocks: [
                   {
@@ -548,6 +551,7 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
                     'text': chunk.text
                   }
                 ],
+                userPrompt: userPrompt,
                 onLog: (msg) {
                   if (mounted) {
                     _addDebugLog(msg);
@@ -741,43 +745,41 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
                         ],
                       ),
                     )
-                  : Center(
-                      child: SingleChildScrollView(
-                        padding: const EdgeInsets.all(24),
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            const CircularProgressIndicator(color: Colors.brown),
-                            const SizedBox(height: 24),
-                            Text(
-                              AppLocalizations.of(context)!.camera_preparing,
-                              textAlign: TextAlign.center,
-                              style: const TextStyle(
-                                color: Colors.brown,
-                                fontSize: 24,
-                                fontWeight: FontWeight.bold,
+                  : SingleChildScrollView(
+                      padding: const EdgeInsets.all(24),
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          const CircularProgressIndicator(color: Colors.brown),
+                          const SizedBox(height: 24),
+                          Text(
+                            AppLocalizations.of(context)!.camera_preparing,
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(
+                              color: Colors.brown,
+                              fontSize: 24,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                          if (_debugLogs.isNotEmpty) ...[
+                            const SizedBox(height: 32),
+                            Container(
+                              padding: const EdgeInsets.all(12),
+                              decoration: BoxDecoration(
+                                color: Colors.black87,
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: SelectableText(
+                                _debugLogs,
+                                style: const TextStyle(
+                                  color: Colors.greenAccent,
+                                  fontSize: 12,
+                                  fontFamily: 'monospace',
+                                ),
                               ),
                             ),
-                            if (_debugLogs.isNotEmpty) ...[
-                              const SizedBox(height: 32),
-                              Container(
-                                padding: const EdgeInsets.all(12),
-                                decoration: BoxDecoration(
-                                  color: Colors.black87,
-                                  borderRadius: BorderRadius.circular(8),
-                                ),
-                                child: SelectableText(
-                                  _debugLogs,
-                                  style: const TextStyle(
-                                    color: Colors.greenAccent,
-                                    fontSize: 12,
-                                    fontFamily: 'monospace',
-                                  ),
-                                ),
-                              ),
-                            ],
                           ],
-                        ),
+                        ],
                       ),
                     ),
             ),

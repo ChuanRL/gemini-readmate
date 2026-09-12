@@ -41,11 +41,10 @@ class TtsService {
     required List<Map<String, dynamic>> blocks,
     required void Function(Uint8List audioBytes, String mimeType) onAudioReceived,
     required List<String> topModels,
+    required String userPrompt,
     void Function(String)? onLog,
   }) async {
     if (blocks.isEmpty) return;
-    
-    final userCustomPrompt = StorageService.getPrompt().trim();
     
     List<String> sentences = [];
     for (int i = 0; i < blocks.length; i++) {
@@ -60,7 +59,7 @@ class TtsService {
     if (chunkText.trim().replaceAll('.', '').replaceAll('。', '').isEmpty) return;
 
     final baseInstruction = 'You are a dedicated voice reader. Read aloud the exact original text provided in "Text to read". Preserve the original language and words perfectly. Your sole task is to generate the spoken audio for this text. Style preferences: ';
-    final finalPrompt = '$baseInstruction$userCustomPrompt\n\nText to read:\n$chunkText';
+    final finalPrompt = '$baseInstruction$userPrompt\n\nText to read:\n$chunkText';
 
     final requestPayload = {
       "contents": [

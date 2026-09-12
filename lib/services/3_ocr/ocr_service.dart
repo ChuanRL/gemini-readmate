@@ -84,6 +84,10 @@ class OcrService {
           final List<dynamic> resultArray = jsonDecode(text);
 
           for (int j = 0; j < resultArray.length; j++) {
+             if (j >= currentBatch.length) {
+               onLog?.call('⚠️ Gemini 產生了多餘的文字區塊，已丟棄防護');
+               break; 
+             }
              String chunkText = resultArray[j].toString().trim();
              List<Map<String, dynamic>> chunkBlocks = [];
              if (chunkText != '[NO_TEXT]' && chunkText.isNotEmpty) {

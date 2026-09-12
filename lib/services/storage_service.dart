@@ -11,9 +11,7 @@ class StorageService {
   static const _keyPrompt = 'user_prompt';
   static const _keyBaseUrl = 'base_url';
 
-  // 預設的個性化 Prompt
-  static const defaultPrompt =
-      '中文以台灣說話方式朗讀，英語則以英格蘭口音，遇到6歲以下兒童不宜的不要朗讀，語速為0.9';
+  // 預設的個性化 Prompt 已移至語系檔 (app_zh_TW.arb 等) 中動態載入
 
   /// 初始化 SharedPreferences（App 啟動時呼叫一次）
   static Future<void> init() async {
@@ -76,7 +74,7 @@ class StorageService {
   }
 
   static String getPrompt() {
-    return _prefs?.getString(_keyPrompt) ?? defaultPrompt;
+    return _prefs?.getString(_keyPrompt) ?? '';
   }
 
   // ── Base URL（自訂伺服器）──

@@ -20,9 +20,19 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   @override
   void initState() {
     super.initState();
-    _promptController.text = StorageService.getPrompt();
     _urlController.text = StorageService.getBaseUrl();
     _loadApiKeys();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // 取得儲存的 prompt，若為空則套用當前語系的預設說明
+    final savedPrompt = StorageService.getPrompt();
+    final l10n = AppLocalizations.of(context)!;
+    if (_promptController.text.isEmpty) {
+       _promptController.text = savedPrompt.isNotEmpty ? savedPrompt : l10n.settings_prompt_example;
+    }
   }
   
   void _loadApiKeys() async {

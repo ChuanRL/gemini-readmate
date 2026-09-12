@@ -19,7 +19,7 @@
   "settings_title": "Ajustes",
   "settings_saved": "Ajustes guardados ✅",
   "settings_prompt_title": "Personalización de instrucciones (Prompt)",
-  "settings_prompt_example": "El español se lee con acento de España y el inglés con acento británico, a una velocidad de 0,9. Por favor, lee con un tono vivo y de cuentacuentos.",
+  "settings_prompt_example": "El español se lee con acento de España, el inglés se lee con acento de Inglaterra, a una velocidad de 0.9. Por favor, lee con un tono vivo y de cuentacuentos.",
   "settings_prompt_hint": "Puedes añadir indicaciones personalizadas aquí, por ejemplo: El español se lee con acento de España...",
   "settings_baseurl_title": "Servidor personalizado (URL base)",
   "settings_baseurl_hint": "Si lo dejas en blanco, se usará el servidor oficial de Google",
