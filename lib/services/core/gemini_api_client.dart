@@ -176,9 +176,17 @@ class GeminiApiClient {
 
         final url = Uri.parse('$baseUrl/models/$modelName:generateContent?key=$apiKey');
         
-        // Handle Gemini 3.8 Flash breaking changes (remove parameters)
+        // Handle Gemini 3.7+ breaking changes (remove parameters)
         Map<String, dynamic> requestData = data;
-        if (modelName.contains('gemini-3.8') || modelName.contains('gemini-4')) {
+        double? version;
+        final match = RegExp(r'gemini-(\d+\.\d+)').firstMatch(modelName);
+        if (match != null) {
+          version = double.tryParse(match.group(1)!);
+        } else if (modelName.contains('gemini-4')) {
+          version = 4.0;
+        }
+
+        if (version != null && version >= 3.7) {
           if (data.containsKey('generationConfig')) {
             requestData = Map<String, dynamic>.from(data);
             Map<String, dynamic> genConfig = Map<String, dynamic>.from(data['generationConfig']);
@@ -191,7 +199,7 @@ class GeminiApiClient {
         }
         
         int retries = 0;
-        int maxRetries = 5;
+        int maxRetries = modelName.contains('tts') ? 5 : 3;
         while (retries < maxRetries) {
           try {
             return await dio.post(url.toString(), cancelToken: cancelToken, data: requestData);
