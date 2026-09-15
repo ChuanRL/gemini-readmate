@@ -19,6 +19,9 @@ class RotationService {
     var decoded = img.decodeImage(bytes);
     if (decoded == null) return {'base64': ''};
     
+    // Clear EXIF metadata to prevent the model from being biased by camera orientation
+    decoded.exif.clear();
+    
     int origW = decoded.width;
     int origH = decoded.height;
     int targetW = origW;
@@ -47,7 +50,7 @@ class RotationService {
     required List<String> topModels,
     void Function(String)? onLog,
   }) async {
-    onLog?.call('⚙️ [Phase 0] 產生降析度代理圖...');
+    onLog?.call('?? [Phase 0] 產生分析用縮圖...');
     
     final Map<String, dynamic> thumbData = await Isolate.run(_createTask({
       'imageBytes': imageBytes,
@@ -55,18 +58,18 @@ class RotationService {
     
     final base64Jpeg = thumbData['base64'] as String;
     if (base64Jpeg.isEmpty) {
-      throw Exception('代理圖產生失敗');
+      throw Exception('縮圖產生失敗');
     }
 
-    onLog?.call('⏳ [Phase 1] Pre-Rotation: 畫面分析中...');
+    onLog?.call('? [Phase 1] Pre-Rotation: 偵測旋轉...');
     
     final phase1Instruction = 
-      'Analyze the orientation of this book page or document.\n'
-      '1. Determine if this image contains a book, document, or readable text. Set "is_document" to true if it does.\n'
-      '2. Carefully observe the characters and their natural baselines.\n'
-      '3. Calculate the exact clockwise angle (0 to 359) required to make the text perfectly upright. We need precise deskew alignment to ensure accurate bounding boxes.\n'
-      '4. Output the exact integer. For example, output 14 for a slight tilt, or 0 for a perfectly straight image.\n'
-      'Output JSON exactly like this: {"is_document": true, "rotation_needed_degrees": <exact_integer>}';
+      'Analyze the image to determine the exact rotation needed for a human to read the text comfortably.\n'
+      '1. Check if the image contains readable text. Set "is_document" to true if it does.\n'
+      '2. Ignore the position or orientation of any illustrations or pictures. Your rotation judgment must be based SOLELY on the readable text characters.\n'
+      '3. Focus on the individual characters. Note that text can be arranged horizontally or vertically. Rotate the image so the tops of the characters face the top of the image, regardless of how the text lines or illustrations are laid out.\n'
+      '4. Calculate the clockwise rotation in degrees (0 to 359) required to make the characters perfectly right-side up.\n'
+      'Output JSON exactly like this: {"is_document": true, "rotation_needed_degrees": <integer>}';
 
     int detectedRotation = 0;
     try {

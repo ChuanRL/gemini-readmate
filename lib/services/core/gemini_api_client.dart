@@ -189,12 +189,17 @@ class GeminiApiClient {
         if (version != null && version >= 3.7) {
           if (data.containsKey('generationConfig')) {
             requestData = Map<String, dynamic>.from(data);
-            Map<String, dynamic> genConfig = Map<String, dynamic>.from(data['generationConfig']);
-            genConfig.remove('temperature');
-            genConfig.remove('top_p');
-            genConfig.remove('top_k');
-            genConfig.remove('thinking_budget');
-            requestData['generationConfig'] = genConfig;
+            Map<String, dynamic> oldConfig = Map<String, dynamic>.from(data['generationConfig']);
+            Map<String, dynamic> cleanConfig = {};
+            
+            if (oldConfig.containsKey('responseMimeType')) {
+              cleanConfig['responseMimeType'] = oldConfig['responseMimeType'];
+            }
+            if (oldConfig.containsKey('responseSchema')) {
+              cleanConfig['responseSchema'] = oldConfig['responseSchema'];
+            }
+            
+            requestData['generationConfig'] = cleanConfig;
           }
         }
         
