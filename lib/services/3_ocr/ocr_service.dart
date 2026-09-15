@@ -17,12 +17,11 @@ class OcrService {
     final String systemInstruction = 
       'You are a pure Text Extractor.\n\n'
       '[Rules]\n'
-      '1. Extract ONLY the main textual words and characters.\n'
-      '2. Transcribe exactly what you see character-by-character. \n'
-      '3. CRITICAL: DO NOT auto-correct, DO NOT guess missing words, and DO NOT replace any character with synonyms (e.g. replacing \'與\' with \'和\'). Maintain absolute fidelity to the source image.\n'
-      '4. Wrap main titles with {title} tags. Example: {title}Title{title}\n'
-      '5. Output [NO_TEXT] if the input has no readable text.\n'
-      '6. Output your final result as a strict JSON array of strings matching the input sequence. Example: ["text", "[NO_TEXT]"]';
+      '1. Extract the primary formal text.\n'
+      '2. Transcribe the standard wording precisely. Preserve the exact language content.\n'
+      '3. Wrap main titles with {title} tags. Example: {title}Title{title}\n'
+      '4. Output [NO_TEXT] if there is no readable text.\n'
+      '5. Return a JSON array of strings. Provide exactly one combined string per input item. Format example: ["String1", "String2"]';
 
     final controller = StreamController<Map<String, dynamic>>();
 
@@ -85,10 +84,6 @@ class OcrService {
           final List<dynamic> resultArray = jsonDecode(text);
 
           for (int j = 0; j < resultArray.length; j++) {
-             if (j >= currentBatch.length) {
-               onLog?.call('⚠️ Gemini 產生了多餘的文字區塊，已丟棄防護');
-               break; 
-             }
              String chunkText = resultArray[j].toString().trim();
              List<Map<String, dynamic>> chunkBlocks = [];
              if (chunkText != '[NO_TEXT]' && chunkText.isNotEmpty) {

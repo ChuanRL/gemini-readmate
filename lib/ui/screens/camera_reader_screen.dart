@@ -443,11 +443,15 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
          continue;
       }
       
+      // 將刪節號保護起來，避免被當作一般句點切斷
+      String protectedText = text.replaceAll('...', '__ELLIPSIS_3__').replaceAll('…', '__ELLIPSIS_1__');
+      
       final RegExp regex = RegExp(r'([^。.?？．｡]+[。.?？．｡]*)');
-      final matches = regex.allMatches(text);
+      final matches = regex.allMatches(protectedText);
       for (var m in matches) {
         String s = m.group(0)?.trim() ?? '';
         if (s.isNotEmpty) {
+          s = s.replaceAll('__ELLIPSIS_3__', '...').replaceAll('__ELLIPSIS_1__', '…');
           _pendingSentences.add(s);
         }
       }
@@ -466,6 +470,14 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
       
       // 抽出 targetSize 數量的句子
       int takeCount = _pendingSentences.length < targetSize ? _pendingSentences.length : targetSize;
+      
+      // 【尾巴吸收機制】：當這是最後一批 (isLast=true) 且剩餘的句子不多於當前目標的 50% 時，全部合併送出！
+      if (isLast && _pendingSentences.length > targetSize) {
+          int tail = _pendingSentences.length - targetSize;
+          if (tail <= (targetSize * 0.5).ceil()) {
+              takeCount = _pendingSentences.length;
+          }
+      }
       
       // 限制字數避免單一 Chunk 太長觸發 Timeout
       int charCount = 0;

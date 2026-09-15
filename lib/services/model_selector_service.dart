@@ -35,8 +35,27 @@ class ModelSelectorService {
     return true;
   }
 
+  /// 取出最新兩代 flash 版本號 (排除 lite)
+  static List<double> _getTopTwoFlashVersions(List<dynamic> models, int validKeyCount) {
+    Set<double> flashVersions = {};
+    for (var m in models) {
+      if (m is! Map<String, dynamic>) continue;
+      if (_isVisionModel(m, validKeyCount)) {
+        String name = (m['name'] ?? '').toString().toLowerCase();
+        if (name.contains('flash') && !name.contains('lite')) {
+          flashVersions.add(_extractVersion(name));
+        }
+      }
+    }
+    List<double> sorted = flashVersions.toList()..sort((a, b) => b.compareTo(a));
+    if (sorted.length > 2) {
+      return sorted.sublist(0, 2);
+    }
+    return sorted;
+  }
+
   /// 第一階段與第三階段：要求速度 (偏好 flash-lite)
-  static double _calculateSpeedScore(Map<String, dynamic> modelJson) {
+  static double _calculateSpeedScore(Map<String, dynamic> modelJson, List<double> topTwoFlashVersions) {
     final String name = (modelJson['name'] ?? '').toString().toLowerCase();
     
     double version = _extractVersion(name);
@@ -53,11 +72,16 @@ class ModelSelectorService {
     if (name.contains('preview') || name.contains('experimental')) {
       score -= 300.0;
     }
+
+    if (topTwoFlashVersions.contains(version) && !name.contains('lite')) {
+      score -= 5000000.0;
+    }
+
     return score;
   }
 
   /// 第二階段：要求高品質空間理解 (偏好 flash 以上)
-  static double _calculateLayoutScore(Map<String, dynamic> modelJson, double maxVersion) {
+  static double _calculateLayoutScore(Map<String, dynamic> modelJson, List<double> topTwoFlashVersions) {
     final String name = (modelJson['name'] ?? '').toString().toLowerCase();
     
     double version = _extractVersion(name);
@@ -78,8 +102,8 @@ class ModelSelectorService {
       score -= 300.0;
     }
     
-    if (version == maxVersion) {
-      score -= 2000000.0;
+    if (topTwoFlashVersions.contains(version) && !name.contains('lite')) {
+      score -= 5000000.0;
     }
     
     return score;
@@ -88,12 +112,14 @@ class ModelSelectorService {
   static List<String> selectSpeedModel(List<dynamic> models, {required int validKeyCount, void Function(String)? onLog}) {
     if (models.isEmpty) throw Exception('No models available');
 
+    List<double> topTwo = _getTopTwoFlashVersions(models, validKeyCount);
+
     Map<String, double> scoredModels = {};
     for (var m in models) {
       if (m is! Map<String, dynamic>) continue;
       if (_isVisionModel(m, validKeyCount)) {
         final String name = (m['name'] ?? '').toString().replaceFirst('models/', '');
-        scoredModels[name] = _calculateSpeedScore(m);
+        scoredModels[name] = _calculateSpeedScore(m, topTwo);
       }
     }
 
@@ -103,21 +129,14 @@ class ModelSelectorService {
   static List<String> selectLayoutModel(List<dynamic> models, {required int validKeyCount, void Function(String)? onLog}) {
     if (models.isEmpty) throw Exception('No models available');
 
-    double maxVersion = 0.0;
-    for (var m in models) {
-      if (m is! Map<String, dynamic>) continue;
-      if (_isVisionModel(m, validKeyCount)) {
-        double v = _extractVersion((m['name'] ?? '').toString());
-        if (v > maxVersion) maxVersion = v;
-      }
-    }
+    List<double> topTwo = _getTopTwoFlashVersions(models, validKeyCount);
 
     Map<String, double> scoredModels = {};
     for (var m in models) {
       if (m is! Map<String, dynamic>) continue;
       if (_isVisionModel(m, validKeyCount)) {
         final String name = (m['name'] ?? '').toString().replaceFirst('models/', '');
-        scoredModels[name] = _calculateLayoutScore(m, maxVersion);
+        scoredModels[name] = _calculateLayoutScore(m, topTwo);
       }
     }
 
