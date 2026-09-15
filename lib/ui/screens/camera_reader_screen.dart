@@ -443,8 +443,11 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
          continue;
       }
       
+      // 處理 Gemini 可能回傳的字面 \n
+      String normalizedText = text.replaceAll('\\n', ' ');
+      
       // 將刪節號保護起來，避免被當作一般句點切斷
-      String protectedText = text.replaceAll('...', '__ELLIPSIS_3__').replaceAll('…', '__ELLIPSIS_1__');
+      String protectedText = normalizedText.replaceAll('...', '__ELLIPSIS_3__').replaceAll('…', '__ELLIPSIS_1__');
       
       final RegExp regex = RegExp(r'([^。.?？．｡]+[。.?？．｡]*)');
       final matches = regex.allMatches(protectedText);

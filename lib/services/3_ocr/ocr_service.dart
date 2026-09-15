@@ -12,7 +12,7 @@ class OcrService {
     void Function(String)? onLog,
   }) async* {
     final processedChunks = cropResult.chunkBase64List;
-    onLog?.call('⚙️ [Phase 3] 啟動細部 OCR 提取，共 ${processedChunks.length} 塊');
+    onLog?.call('⚙️ [Phase 3] 啟動細部 OCR 提取，共 ${processedChunks.length} 塊 (平行處理)');
     
     final String systemInstruction = 
       'You are a pure Text Extractor.\n\n'
@@ -21,99 +21,98 @@ class OcrService {
       '2. Transcribe the standard wording precisely. Preserve the exact language content.\n'
       '3. Wrap main titles with {title} tags. Example: {title}Title{title}\n'
       '4. Output [NO_TEXT] if there is no readable text.\n'
-      '5. Return a JSON array of strings. Provide exactly one combined string per input item. Format example: ["String1", "String2"]';
+      '5. Return ONLY the transcribed text directly. Do not use JSON or any other formatting.';
 
     final controller = StreamController<Map<String, dynamic>>();
 
-    Future<void> processChunksBatch() async {
-      int batchSize = 20;
-      for (int i = 0; i < processedChunks.length; i += batchSize) {
-        int end = (i + batchSize < processedChunks.length) ? i + batchSize : processedChunks.length;
-        List<String> currentBatch = processedChunks.sublist(i, end);
+    Future<void> processChunksParallel() async {
+      List<Future<Map<String, dynamic>?>> futures = [];
+
+      for (int i = 0; i < processedChunks.length; i++) {
+        final chunkBase64 = processedChunks[i];
         
-        onLog?.call('⚡ 將 ${currentBatch.length} 張圖塊打包為單一請求發送 (Batch ${i ~/ batchSize + 1})...');
-
-        List<Map<String, dynamic>> partsList = [];
-        for (int j = 0; j < currentBatch.length; j++) {
-          final chunkBase64 = currentBatch[j];
-          
-          try {
-            final dir = Directory('/storage/emulated/0/Download/noupload');
-            if (!await dir.exists()) {
-              await dir.create(recursive: true);
-            }
-            final file = File('${dir.path}/ocr_chunk_${DateTime.now().millisecondsSinceEpoch}_${i+j}.jpg');
-            await file.writeAsBytes(base64Decode(chunkBase64));
-            onLog?.call('📸 已儲存 OCR 裁剪圖至 ${file.path}');
-          } catch (e) {
-            onLog?.call('⚠️ 無法儲存裁剪圖: $e');
+        try {
+          final dir = Directory('/storage/emulated/0/Download/noupload');
+          if (!await dir.exists()) {
+            await dir.create(recursive: true);
           }
-
-          partsList.add({
-            "inlineData": {"mimeType": "image/jpeg", "data": chunkBase64}
+          final file = File('${dir.path}/ocr_chunk_${DateTime.now().millisecondsSinceEpoch}_$i.jpg');
+          file.writeAsBytes(base64Decode(chunkBase64)).then((_) {
+            onLog?.call('📸 已儲存 OCR 裁剪圖至 ${file.path}');
           });
+        } catch (e) {
+          onLog?.call('⚠️ 無法儲存裁剪圖: $e');
         }
 
-        try {
-          final response = await GeminiApiClient.executeVisionTask(
-            topModels: topModels,
-            data: {
-              "system_instruction": {
-                "parts": [
-                  {"text": systemInstruction}
-                ]
-              },
-              "contents": [
-                {
-                  "role": "user",
-                  "parts": partsList
+        futures.add(() async {
+          try {
+            final response = await GeminiApiClient.executeVisionTask(
+              topModels: topModels,
+              data: {
+                "system_instruction": {
+                  "parts": [
+                    {"text": systemInstruction}
+                  ]
+                },
+                "contents": [
+                  {
+                    "role": "user",
+                    "parts": [
+                      {"inlineData": {"mimeType": "image/jpeg", "data": chunkBase64}}
+                    ]
+                  }
+                ],
+                "generationConfig": {
+                  "temperature": 0.0,
+                  "responseMimeType": "text/plain"
                 }
-              ],
-              "generationConfig": {
-                "temperature": 0.0,
-                "responseMimeType": "application/json"
-              }
-            },
-            onLog: onLog
-          );
+              },
+              onLog: onLog
+            );
 
-          final candidates = response.data['candidates'] as List<dynamic>?;
-          if (candidates == null || candidates.isEmpty) throw Exception('No candidates');
-          
-          final text = candidates[0]['content']['parts'][0]['text'] as String;
-          final List<dynamic> resultArray = jsonDecode(text);
-
-          for (int j = 0; j < resultArray.length; j++) {
-             String chunkText = resultArray[j].toString().trim();
-             List<Map<String, dynamic>> chunkBlocks = [];
-             if (chunkText != '[NO_TEXT]' && chunkText.isNotEmpty) {
-               chunkBlocks.add({
-                 'block_type': chunkText.contains('{title}') ? 'TITLE' : 'STORY_TEXT',
-                 'text': chunkText.replaceAll('{title}', '').trim()
-               });
-               onLog?.call('✅ Chunk ${i + j + 1} 解析成功');
-             } else {
-               onLog?.call('⚠️ Chunk ${i + j + 1} 判定為無文字，已略過');
-             }
-             
-             if (chunkBlocks.isNotEmpty) {
-               controller.add({
-                 'isBook': true,
-                 'blocks': chunkBlocks,
-                 'chunkIndex': i + j,
-                 'totalChunks': processedChunks.length
-               });
-             }
+            final candidates = response.data['candidates'] as List<dynamic>?;
+            if (candidates == null || candidates.isEmpty) throw Exception('No candidates');
+            
+            final chunkText = (candidates[0]['content']['parts'][0]['text'] as String).trim();
+            
+            List<Map<String, dynamic>> chunkBlocks = [];
+            if (chunkText != '[NO_TEXT]' && chunkText.isNotEmpty) {
+              chunkBlocks.add({
+                'block_type': chunkText.contains('{title}') ? 'TITLE' : 'STORY_TEXT',
+                'text': chunkText.replaceAll('{title}', '').trim()
+              });
+              onLog?.call('✅ Chunk ${i + 1} 解析成功');
+            } else {
+              onLog?.call('⚠️ Chunk ${i + 1} 判定為無文字，已略過');
+            }
+            
+            return {
+              'isBook': true,
+              'blocks': chunkBlocks,
+              'chunkIndex': i,
+              'totalChunks': processedChunks.length
+            };
+          } catch (e) {
+            onLog?.call('❌ Chunk ${i + 1} 解析失敗 ($e)');
+            return null;
           }
-        } catch (e) {
-          onLog?.call('❌ 批次解析失敗 ($e)');
+        }());
+      }
+
+      onLog?.call('⚡ 已發起 ${futures.length} 個平行 OCR 請求...');
+      final results = await Future.wait(futures);
+      
+      // 依順序將結果推入 stream
+      for (var result in results) {
+        if (result != null && (result['blocks'] as List).isNotEmpty) {
+          controller.add(result);
         }
       }
       
       controller.close();
     }
     
-    processChunksBatch();
+    processChunksParallel();
 
     yield* controller.stream;
   }
