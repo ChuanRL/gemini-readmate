@@ -439,22 +439,17 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
       bool isTitleBlock = isTitle || blockType == 'TITLE';
 
       if (isTitleBlock) {
-         _pendingSentences.add(text + "......");
+         _pendingSentences.add(text);
          continue;
       }
       
-      final RegExp regex = RegExp(r'([^。.?？\n．｡]+[。.?？\n．｡]*)');
+      final RegExp regex = RegExp(r'([^。.?？．｡]+[。.?？．｡]*)');
       final matches = regex.allMatches(text);
       for (var m in matches) {
         String s = m.group(0)?.trim() ?? '';
         if (s.isNotEmpty) {
           _pendingSentences.add(s);
         }
-      }
-      
-      // 在跨區塊（或跨頁）的地方強制加上停頓
-      if (_pendingSentences.isNotEmpty) {
-         _pendingSentences[_pendingSentences.length - 1] += "......";
       }
     }
 

@@ -18,10 +18,11 @@ class OcrService {
       'You are a pure Text Extractor.\n\n'
       '[Rules]\n'
       '1. Extract ONLY the main textual words and characters.\n'
-      '2. Transcribe exactly what you see. Maintain the exact visible text even if it is grammatically incomplete.\n'
-      '3. Wrap main titles with {title} tags. Example: {title}Title{title}\n'
-      '4. Output [NO_TEXT] if the input has no readable text.\n'
-      '5. Output your final result as a strict JSON array of strings matching the input sequence. Example: ["text", "[NO_TEXT]"]';
+      '2. Transcribe exactly what you see character-by-character. \n'
+      '3. CRITICAL: DO NOT auto-correct, DO NOT guess missing words, and DO NOT replace any character with synonyms (e.g. replacing \'與\' with \'和\'). Maintain absolute fidelity to the source image.\n'
+      '4. Wrap main titles with {title} tags. Example: {title}Title{title}\n'
+      '5. Output [NO_TEXT] if the input has no readable text.\n'
+      '6. Output your final result as a strict JSON array of strings matching the input sequence. Example: ["text", "[NO_TEXT]"]';
 
     final controller = StreamController<Map<String, dynamic>>();
 
