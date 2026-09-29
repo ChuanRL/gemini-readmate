@@ -63,7 +63,9 @@ class OcrService {
                   }
                 ],
                 "generationConfig": {
-                  "temperature": 0.0,
+                  "temperature": 0.25,
+                  "topK": 10,
+                  "topP": 0.8,
                   "responseMimeType": "text/plain"
                 }
               },

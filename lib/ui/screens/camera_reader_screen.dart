@@ -78,7 +78,7 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
   static const int _requiredStableFrames = 15; // 約 1.5 ~ 2.5 秒的穩定幀數
 
   // --- 流水線 TTS 狀態機變數 ---
-  final List<int> _chunkSizes = [2, 5, 12, 30, 70];
+  final List<int> _chunkSizes = [10, 30, 90];
   int _currentSizeIdx = 0;
   List<String> _pendingSentences = [];
   
