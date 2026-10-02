@@ -466,8 +466,7 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
       int currentCharCount = _pendingSentences.join('').length;
       
       // 如果還沒達到目標，且不是強制輸出 (最後一次)，就等待後續的區塊。
-      // 【防呆機制】：有些童書沒有標點符號，200字都被算成 1 句。若字數大於 50 字，視同達標，立即觸發！
-      if (_pendingSentences.length < targetSize && !isLast && currentCharCount < 50) {
+      if (_pendingSentences.length < targetSize && !isLast) {
         break;
       }
       

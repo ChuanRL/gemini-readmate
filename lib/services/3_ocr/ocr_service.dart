@@ -31,6 +31,8 @@ class OcrService {
       for (int i = 0; i < processedChunks.length; i++) {
         final chunkBase64 = processedChunks[i];
         
+        // [DEBUG_TOGGLE] 若需確認 OCR 切圖品質，請解除下方註解
+        /*
         try {
           final dir = Directory('/storage/emulated/0/Download/noupload');
           if (!await dir.exists()) {
@@ -43,6 +45,7 @@ class OcrService {
         } catch (e) {
           onLog?.call('⚠️ 無法儲存裁剪圖: $e');
         }
+        */
 
         futures.add(() async {
           try {
