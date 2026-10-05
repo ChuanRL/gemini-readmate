@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gemini_readmate/l10n/generated/app_localizations.dart';
 import '../../services/storage_service.dart';
+import '../../services/prompt_generator.dart';
 
 class SettingsScreen extends ConsumerStatefulWidget {
   const SettingsScreen({super.key});
@@ -29,9 +30,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     super.didChangeDependencies();
     // 取得儲存的 prompt，若為空則套用當前語系的預設說明
     final savedPrompt = StorageService.getPrompt();
-    final l10n = AppLocalizations.of(context)!;
     if (_promptController.text.isEmpty) {
-       _promptController.text = savedPrompt.isNotEmpty ? savedPrompt : l10n.settings_prompt_example;
+       _promptController.text = savedPrompt.isNotEmpty 
+           ? savedPrompt 
+           : DynamicPromptService.getDefaultPrompt(Localizations.localeOf(context));
     }
   }
   
@@ -107,7 +109,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18, color: Colors.brown)),
           const SizedBox(height: 8),
           Text(
-            l10n.settings_prompt_example,
+            DynamicPromptService.getDefaultPrompt(Localizations.localeOf(context)),
             style: const TextStyle(color: Colors.black54),
           ),
           const SizedBox(height: 8),
