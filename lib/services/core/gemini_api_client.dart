@@ -123,12 +123,14 @@ class GeminiApiClient {
     required List<String> topModels,
     required Map<String, dynamic> data,
     void Function(String)? onLog,
+    int? maxRetries,
   }) async {
     return _executeWithKeyRotation(
       topModels: topModels,
       data: data,
       isTts: false,
       onLog: onLog,
+      maxRetriesOverride: maxRetries,
     );
   }
 
@@ -150,6 +152,7 @@ class GeminiApiClient {
     required Map<String, dynamic> data,
     required bool isTts,
     void Function(String)? onLog,
+    int? maxRetriesOverride,
   }) async {
     final keys = await StorageService.getValidApiKeys();
     if (keys.isEmpty) throw Exception('API_KEYS_EMPTY');
@@ -204,7 +207,7 @@ class GeminiApiClient {
         }
         
         int retries = 0;
-        int maxRetries = modelName.contains('tts') ? 5 : 3;
+        int maxRetries = maxRetriesOverride ?? (modelName.contains('tts') ? 5 : 3);
         while (retries < maxRetries) {
           try {
             return await dio.post(url.toString(), cancelToken: cancelToken, data: requestData);

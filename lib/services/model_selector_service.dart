@@ -102,10 +102,6 @@ class ModelSelectorService {
       score -= 300.0;
     }
     
-    if (topTwoFlashVersions.contains(version) && !name.contains('lite')) {
-      score -= 5000000.0;
-    }
-    
     return score;
   }
 
