@@ -51,6 +51,7 @@ class OcrService {
           try {
             final response = await GeminiApiClient.executeVisionTask(
               topModels: topModels,
+              maxRetries: 1, // OCR 不重試，失敗直接換下一個模型，節省兒童等待時間
               data: {
                 "system_instruction": {
                   "parts": [

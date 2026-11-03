@@ -6,10 +6,12 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'ui/screens/api_key_screen.dart';
 import 'ui/screens/camera_reader_screen.dart';
 import 'services/storage_service.dart';
+import 'services/core/rpd_cache_service.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await StorageService.init(); // 初始化本地儲存
+  await RpdCacheService.init(); // 初始化 RPD 冷卻快取（依賴 SharedPreferences）
   
   // 讀取版本號，用於自訂美觀的橫幅
   final packageInfo = await PackageInfo.fromPlatform();

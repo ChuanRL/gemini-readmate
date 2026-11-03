@@ -2,6 +2,7 @@ import 'dart:math';
 import 'package:dio/dio.dart';
 import '../storage_service.dart';
 import '../model_selector_service.dart';
+import 'rpd_cache_service.dart';
 
 class GeminiApiClient {
   static const String defaultBaseUrl = 'https://generativelanguage.googleapis.com/v1beta';
@@ -13,7 +14,6 @@ class GeminiApiClient {
   
   static int _ocrKeyIndex = 0;
   static int _ttsKeyIndex = 0;
-  static Map<String, DateTime> _exhaustedModelsCooldown = {};
 
   static String getBaseUrl() {
     final custom = StorageService.getBaseUrl();
@@ -26,11 +26,6 @@ class GeminiApiClient {
 
   static void cancelRequest() {
     cancelToken?.cancel();
-  }
-  
-  static void resetKeyIndices() {
-    _ocrKeyIndex = 0;
-    _ttsKeyIndex = 0;
   }
 
   static Dio createDio({void Function(String)? onLog}) {
@@ -147,6 +142,68 @@ class GeminiApiClient {
     );
   }
 
+  // ═══════════════════════════════════════════════════════════════
+  // 解析 429 錯誤，精確區分 RPD / RPM / RPD=0
+  // ═══════════════════════════════════════════════════════════════
+
+  /// 解析 429 錯誤回傳的 quotaId，判定是 RPD、RPM 還是 RPD=0
+  /// 回傳: 'rpd' | 'rpd_zero' | 'rpm' | 'unknown'
+  static String _classifyQuotaError(DioException e) {
+    try {
+      if (e.response?.data is Map) {
+        final errorData = e.response!.data['error'] as Map<String, dynamic>?;
+        if (errorData == null) return 'unknown';
+
+        final details = errorData['details'] as List<dynamic>?;
+        final message = (errorData['message'] ?? '').toString().toLowerCase();
+
+        if (details != null) {
+          for (var detail in details) {
+            if (detail is Map<String, dynamic>) {
+              final violations = detail['violations'] as List<dynamic>?;
+              if (violations != null) {
+                for (var v in violations) {
+                  if (v is Map<String, dynamic>) {
+                    final quotaId = (v['quotaId'] ?? '').toString();
+                    if (quotaId.toLowerCase().contains('perday')) {
+                      // 確認是否為 RPD=0（limit: 0）
+                      if (message.contains('limit: 0') || message.contains('limit:0')) {
+                        return 'rpd_zero';
+                      }
+                      return 'rpd';
+                    }
+                    if (quotaId.toLowerCase().contains('perminute')) {
+                      return 'rpm';
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+
+        // 若無法從 details 解析，退而求其次從 message 判斷
+        if (message.contains('per day') || message.contains('perday') || message.contains('daily')) {
+          if (message.contains('limit: 0') || message.contains('limit:0')) {
+            return 'rpd_zero';
+          }
+          return 'rpd';
+        }
+        if (message.contains('per minute') || message.contains('perminute') || message.contains('rate limit')) {
+          return 'rpm';
+        }
+
+        // 通用的 resource exhausted 但無法精確分類 → 視為 RPM（暫時性）
+        return 'rpm';
+      }
+    } catch (_) {}
+    return 'unknown';
+  }
+
+  // ═══════════════════════════════════════════════════════════════
+  // 核心執行引擎：Key 輪替 + 模型備援 + RPD 持久化冷卻
+  // ═══════════════════════════════════════════════════════════════
+
   static Future<Response> _executeWithKeyRotation({
     required List<String> topModels,
     required Map<String, dynamic> data,
@@ -167,15 +224,25 @@ class GeminiApiClient {
       final apiKey = keys[currentKeyIndex];
       onLog?.call('🔄 [${isTts ? 'TTS' : 'OCR'} 系統] 正在使用 API Key ${currentKeyIndex + 1} / ${keys.length}');
 
+      bool hadRpdOnThisKey = false; // 追蹤此 Key 是否有真正的 RPD 額滿
+      int availableModelCount = 0;  // 追蹤此 Key 有多少可用模型
+
       for (int i = 0; i < topModels.length; i++) {
         final modelName = topModels[i];
-        final String cooldownKey = '$apiKey:$modelName';
-        
-        final cooldownUntil = _exhaustedModelsCooldown[cooldownKey];
-        if (cooldownUntil != null && DateTime.now().isBefore(cooldownUntil)) {
-          onLog?.call('⏭️ [$modelName] 處於冷卻期 (至 ${cooldownUntil.hour}:${cooldownUntil.minute.toString().padLeft(2, '0')})，直接跳過');
+
+        // 檢查持久化冷卻（RPD 3 小時）
+        if (RpdCacheService.isModelCoolingDown(apiKey, modelName)) {
+          onLog?.call('⏭️ [$modelName] RPD 冷卻中 (3h)，跳過');
           continue;
         }
+
+        // 檢查永久封鎖（RPD=0）
+        if (RpdCacheService.isModelBlocked(apiKey, modelName)) {
+          onLog?.call('⏭️ [$modelName] 帳戶不可用 (RPD=0)，跳過');
+          continue;
+        }
+
+        availableModelCount++;
 
         final url = Uri.parse('$baseUrl/models/$modelName:generateContent?key=$apiKey');
         
@@ -201,13 +268,20 @@ class GeminiApiClient {
             if (oldConfig.containsKey('responseSchema')) {
               cleanConfig['responseSchema'] = oldConfig['responseSchema'];
             }
+            // TTS 需要保留 responseModalities 和 speechConfig
+            if (oldConfig.containsKey('responseModalities')) {
+              cleanConfig['responseModalities'] = oldConfig['responseModalities'];
+            }
+            if (oldConfig.containsKey('speechConfig')) {
+              cleanConfig['speechConfig'] = oldConfig['speechConfig'];
+            }
             
             requestData['generationConfig'] = cleanConfig;
           }
         }
         
         int retries = 0;
-        int maxRetries = maxRetriesOverride ?? (modelName.contains('tts') ? 5 : 3);
+        int maxRetries = maxRetriesOverride ?? (isTts ? 5 : 1);
         while (retries < maxRetries) {
           try {
             return await dio.post(url.toString(), cancelToken: cancelToken, data: requestData);
@@ -215,78 +289,103 @@ class GeminiApiClient {
             final isServerError = e.toString().contains('503');
             final isRateLimit = e.toString().contains('429');
             
-            String errMsg = '';
-            if (e is DioException && e.response?.data != null) {
-              try {
-                if (e.response!.data is Map) {
-                  final errData = e.response!.data['error'] ?? {};
-                  errMsg = '${errData['message']} ${errData['details'] ?? ''}'.toLowerCase();
+            if (isRateLimit && e is DioException) {
+              final quotaType = _classifyQuotaError(e);
+
+              if (quotaType == 'rpd_zero') {
+                // RPD=0：該模型對此帳戶永久不可用
+                onLog?.call('🚫 [$modelName] RPD=0，此帳戶無法使用此模型，永久跳過。');
+                RpdCacheService.markModelBlocked(apiKey, modelName);
+                break; // 換下一個模型
+              }
+
+              if (quotaType == 'rpd') {
+                // 真正的 RPD 額滿：記入持久化 cache，3 小時冷卻
+                onLog?.call('⚠️ [$modelName] RPD 每日額度耗盡，進入 3 小時冷卻期。');
+                RpdCacheService.recordRpd(apiKey, modelName);
+                hadRpdOnThisKey = true;
+                break; // 換下一個模型
+              }
+
+              // RPM 或 unknown：暫時性限流
+              if (isTts) {
+                // TTS 模型選擇少，值得重試
+                retries++;
+                if (retries >= maxRetries) {
+                  onLog?.call('❌ [$modelName] RPM 重試 $maxRetries 次失敗，切換備位模型。');
+                  break;
                 }
-              } catch (_) {}
-            }
-            
-            if (isRateLimit || isServerError) {
-              bool isRpdLimit = errMsg.contains('perday') || errMsg.contains('resource has been exhausted') || errMsg.contains('check quota');
-              
-              if (isRpdLimit) {
-                onLog?.call('⚠️ [$modelName] 已達 429 (每日額度耗盡)。進入 60 分鐘冷卻期並切換備位模型。');
-                _exhaustedModelsCooldown[cooldownKey] = DateTime.now().add(const Duration(minutes: 60));
-                break; // True exhaustion: Break to fallback
-              }
-              
-              // False exhaustion (RPM/503): Aggressive Exponential Backoff with Jitter
-              retries++;
-              if (retries >= maxRetries) {
-                onLog?.call('❌ [$modelName] 假性耗盡重試 $maxRetries 次失敗，放棄並切換備位模型。');
-                break; // 盡了全力還是失敗，只好換模型
-              }
-              
-              int baseDelayMs;
-              if (modelName.contains('lite')) {
-                 // Lite (15 RPM): Faster retries. 1s, 2s, 4s, 8s, 16s
-                 baseDelayMs = 1000 * pow(2, retries - 1).toInt();
+                
+                int baseDelayMs = 3000 * pow(2, retries - 1).toInt();
+                if (baseDelayMs > 30000) baseDelayMs = 30000;
+                int jitter = Random().nextInt(1000);
+                int totalDelayMs = baseDelayMs + jitter;
+                
+                onLog?.call('⏳ [$modelName] RPM 限流，${totalDelayMs/1000} 秒後重試 (第 $retries/$maxRetries 次)...');
+                await Future.delayed(Duration(milliseconds: totalDelayMs));
+                continue;
               } else {
-                 // Flash/TTS (3-5 RPM): Slower retries. 3s, 6s, 12s, 24s, 30s
-                 baseDelayMs = 3000 * pow(2, retries - 1).toInt();
+                // 非 TTS：不重試，直接換模型
+                onLog?.call('⏭️ [$modelName] RPM 限流，直接切換下一模型。');
+                break;
               }
-              
-              // Cap at 30 seconds
-              if (baseDelayMs > 30000) baseDelayMs = 30000;
-              
-              // Add Jitter (0 to 1000 ms)
-              int jitter = Random().nextInt(1000);
-              int totalDelayMs = baseDelayMs + jitter;
-              
-              onLog?.call('⏳ [$modelName] 遇到假性額度耗盡/擁塞 (${isServerError ? '503' : '429'})。為保護兒童閱讀體驗，啟動 Jitter 指數重試 (${totalDelayMs/1000} 秒後，第 $retries/$maxRetries 次)...');
-              
-              await Future.delayed(Duration(milliseconds: totalDelayMs));
-              continue; // 繼續 Retry
+            }
+
+            if (isServerError) {
+              if (isTts) {
+                // TTS 遇到 503：值得重試
+                retries++;
+                if (retries >= maxRetries) {
+                  onLog?.call('❌ [$modelName] 503 重試 $maxRetries 次失敗，切換備位模型。');
+                  break;
+                }
+                
+                int baseDelayMs = 3000 * pow(2, retries - 1).toInt();
+                if (baseDelayMs > 30000) baseDelayMs = 30000;
+                int jitter = Random().nextInt(1000);
+                int totalDelayMs = baseDelayMs + jitter;
+                
+                onLog?.call('⏳ [$modelName] 503 擁塞，${totalDelayMs/1000} 秒後重試 (第 $retries/$maxRetries 次)...');
+                await Future.delayed(Duration(milliseconds: totalDelayMs));
+                continue;
+              } else {
+                // 非 TTS 遇到 503：不重試，直接換模型
+                onLog?.call('⏭️ [$modelName] 503 擁塞，直接切換下一模型。');
+                break;
+              }
             }
             
+            // 其他錯誤（網路斷線等）
             onLog?.call('❌ [$modelName] 異常: $e');
             break;
           }
         }
-        
         
         if (i < topModels.length - 1) {
           onLog?.call('🔄 嘗試使用備援模型 ${topModels[i + 1]}...');
         }
       }
       
-      // 這個 API Key 的所有模型都耗盡了（多半是全部 429）
-      onLog?.call('⚠️ [${isTts ? 'TTS' : 'OCR'} 系統] API Key ${currentKeyIndex + 1} 所有模型額度皆耗盡！');
-      currentKeyIndex++;
-      
-      // 更新全域狀態
-      if (isTts) {
-        _ttsKeyIndex = currentKeyIndex;
+      // 判定是否應該推進 Key 游標：
+      // 只有在此 Key 確實有模型遇到 RPD 額滿，或所有可用模型都冷卻中時，才推進
+      if (hadRpdOnThisKey || availableModelCount == 0) {
+        onLog?.call('⚠️ [${isTts ? 'TTS' : 'OCR'} 系統] API Key ${currentKeyIndex + 1} 可用模型額度耗盡，切換下一個 Key。');
+        currentKeyIndex++;
+        
+        if (isTts) {
+          _ttsKeyIndex = currentKeyIndex;
+        } else {
+          _ocrKeyIndex = currentKeyIndex;
+        }
+        
+        if (currentKeyIndex < keys.length) {
+          onLog?.call('🔄 [${isTts ? 'TTS' : 'OCR'} 游標] 切換至 API Key ${currentKeyIndex + 1}');
+        }
       } else {
-        _ocrKeyIndex = currentKeyIndex;
-      }
-      
-      if (currentKeyIndex < keys.length) {
-        onLog?.call('🔄 [${isTts ? 'TTS' : 'OCR'} 游標] 切換至 API Key ${currentKeyIndex + 1}');
+        // 所有模型都是暫時性失敗（RPM/503），不推進 Key
+        // 直接拋出錯誤讓上層決定如何處理
+        onLog?.call('❌ [${isTts ? 'TTS' : 'OCR'} 系統] API Key ${currentKeyIndex + 1} 所有模型暫時不可用 (RPM/503)。');
+        throw Exception('ALL_MODELS_TEMPORARILY_UNAVAILABLE');
       }
     }
 

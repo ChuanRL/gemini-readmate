@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'core/gemini_api_client.dart';
+import 'core/rpd_cache_service.dart';
 import '1_rotation/rotation_service.dart';
 import '2_crop/crop_service.dart';
 import '3_ocr/ocr_service.dart';
@@ -68,7 +69,6 @@ class GeminiService {
     } catch (e) {
       if (e.toString().contains('QUOTA_EXCEEDED')) {
         onLog?.call('❌ TTS_QUOTA_EXCEEDED');
-        // We can handle this in UI, just returning or logging for now.
       } else {
         onLog?.call('❌ TTS 流程發生錯誤: $e');
       }
