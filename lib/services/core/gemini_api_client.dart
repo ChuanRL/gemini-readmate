@@ -236,9 +236,9 @@ class GeminiApiClient {
           continue;
         }
 
-        // 檢查永久封鎖（RPD=0）
+        // 檢查 RPD=0 冷卻（30 天）
         if (RpdCacheService.isModelBlocked(apiKey, modelName)) {
-          onLog?.call('⏭️ [$modelName] 帳戶不可用 (RPD=0)，跳過');
+          onLog?.call('⏭️ [$modelName] 尚未開放 (RPD=0，30天冷卻中)，跳過');
           continue;
         }
 
@@ -293,8 +293,8 @@ class GeminiApiClient {
               final quotaType = _classifyQuotaError(e);
 
               if (quotaType == 'rpd_zero') {
-                // RPD=0：該模型對此帳戶永久不可用
-                onLog?.call('🚫 [$modelName] RPD=0，此帳戶無法使用此模型，永久跳過。');
+                // RPD=0：該模型尚未開放，記錄最新嘗試時間，30 天後重試
+                onLog?.call('🚫 [$modelName] RPD=0，此帳戶目前無法使用此模型，30 天內跳過。');
                 RpdCacheService.markModelBlocked(apiKey, modelName);
                 break; // 換下一個模型
               }
