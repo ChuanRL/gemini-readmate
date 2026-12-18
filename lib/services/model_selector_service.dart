@@ -31,6 +31,12 @@ class ModelSelectorService {
     if (name.contains('gemini-1') || name.contains('gemini-2.0') || name.contains('gemini-2-')) {
       return false;
     }
+
+    // 視覺模型只收錄含 flash（含 flash-lite）的模型，以及視同 Gemini 4 Flash 的 gemini-4-hydrogen
+    // 藉此排除不含 flash 的 gemini-4-argon/carbon/neon 等未開放或高成本模型
+    if (!name.contains('flash') && !name.contains('gemini-4-hydrogen')) {
+      return false;
+    }
     
     return true;
   }
