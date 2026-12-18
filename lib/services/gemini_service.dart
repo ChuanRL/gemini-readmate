@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -53,7 +54,7 @@ class GeminiService {
 
   static Future<void> generateAudioFromBlocks({
     required List<Map<String, dynamic>> blocks,
-    required void Function(Uint8List audioBytes, String mimeType) onAudioReceived,
+    required FutureOr<void> Function(Uint8List audioBytes, String mimeType) onAudioReceived,
     required String userPrompt,
     void Function(String)? onLog,
   }) async {

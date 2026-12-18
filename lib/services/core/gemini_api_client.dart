@@ -28,10 +28,13 @@ class GeminiApiClient {
     cancelToken?.cancel();
   }
 
-  static Dio createDio({void Function(String)? onLog}) {
+  static Dio createDio({
+    void Function(String)? onLog,
+    Duration receiveTimeout = const Duration(seconds: 120),
+  }) {
     final dio = Dio(BaseOptions(
       connectTimeout: const Duration(seconds: 15),
-      receiveTimeout: const Duration(seconds: 120),
+      receiveTimeout: receiveTimeout,
     ));
     dio.interceptors.add(
       InterceptorsWrapper(
@@ -42,7 +45,10 @@ class GeminiApiClient {
               final config = data['generationConfig'] as Map<String, dynamic>?;
               final modalities = config?['responseModalities'] ?? 'None';
               final hasSchema = config?['responseSchema'] != null;
-              onLog('🔎 [SYS_CONFIG] Modalities: $modalities | Schema: ${hasSchema ? "Yes" : "None"}');
+              final thinkingLevel = config?['thinkingConfig']?['thinkingLevel'] ?? 'Default';
+              final modelMatch = RegExp(r'/models/([^:]+):').firstMatch(options.path);
+              final modelLabel = modelMatch?.group(1) ?? 'Unknown';
+              onLog('🔎 [SYS_CONFIG] Model: $modelLabel | Thinking: $thinkingLevel | Modalities: $modalities | Schema: ${hasSchema ? "Yes" : "None"}');
             } catch (e) {}
           }
           return handler.next(options);
@@ -53,7 +59,9 @@ class GeminiApiClient {
               final data = response.data as Map<String, dynamic>;
               final usage = data['usageMetadata'] as Map<String, dynamic>?;
               if (usage != null) {
-                onLog('✅ [META_USAGE] HTTP 200 | InTokens: ${usage["promptTokenCount"]}, OutTokens: ${usage["candidatesTokenCount"]}');
+                final thoughts = usage['thoughtsTokenCount'];
+                final thoughtsStr = thoughts != null ? ', Thoughts: $thoughts' : '';
+                onLog('✅ [META_USAGE] HTTP 200 | InTokens: ${usage["promptTokenCount"]}, OutTokens: ${usage["candidatesTokenCount"]}$thoughtsStr');
               }
             } catch (e) {}
           }
@@ -215,7 +223,11 @@ class GeminiApiClient {
     if (keys.isEmpty) throw Exception('API_KEYS_EMPTY');
 
     final baseUrl = getBaseUrl();
-    final dio = createDio(onLog: onLog);
+    // 視覺模型遇卡頓應快速切換備援（35秒超時），TTS 語音合成保留較長等待（120秒）
+    final dio = createDio(
+      onLog: onLog,
+      receiveTimeout: isTts ? const Duration(seconds: 120) : const Duration(seconds: 35),
+    );
 
     // 依據是 OCR 還是 TTS，決定使用哪一套游標
     int currentKeyIndex = isTts ? _ttsKeyIndex : _ocrKeyIndex;
@@ -257,27 +269,40 @@ class GeminiApiClient {
         }
 
         if (version != null && version >= 3.7) {
-          if (data.containsKey('generationConfig')) {
-            requestData = Map<String, dynamic>.from(data);
-            Map<String, dynamic> oldConfig = Map<String, dynamic>.from(data['generationConfig']);
-            Map<String, dynamic> cleanConfig = {};
-            
-            if (oldConfig.containsKey('responseMimeType')) {
-              cleanConfig['responseMimeType'] = oldConfig['responseMimeType'];
-            }
-            if (oldConfig.containsKey('responseSchema')) {
-              cleanConfig['responseSchema'] = oldConfig['responseSchema'];
-            }
-            // TTS 需要保留 responseModalities 和 speechConfig
-            if (oldConfig.containsKey('responseModalities')) {
-              cleanConfig['responseModalities'] = oldConfig['responseModalities'];
-            }
-            if (oldConfig.containsKey('speechConfig')) {
-              cleanConfig['speechConfig'] = oldConfig['speechConfig'];
-            }
-            
+          requestData = Map<String, dynamic>.from(data);
+          final oldConfig = data.containsKey('generationConfig')
+              ? Map<String, dynamic>.from(data['generationConfig'])
+              : <String, dynamic>{};
+          final Map<String, dynamic> cleanConfig = {};
+
+          if (oldConfig.containsKey('responseMimeType')) {
+            cleanConfig['responseMimeType'] = oldConfig['responseMimeType'];
+          }
+          if (oldConfig.containsKey('responseSchema')) {
+            cleanConfig['responseSchema'] = oldConfig['responseSchema'];
+          }
+          // TTS 需要保留 responseModalities 和 speechConfig
+          if (oldConfig.containsKey('responseModalities')) {
+            cleanConfig['responseModalities'] = oldConfig['responseModalities'];
+          }
+          if (oldConfig.containsKey('speechConfig')) {
+            cleanConfig['speechConfig'] = oldConfig['speechConfig'];
+          }
+          // Gemini 3.7+ / 4.0 思考型視覺模型預設深度思考過久，鎖定 LOW 避免 2 分鐘超時（4-hydrogen 禁用 MINIMAL）
+          if (!isTts) {
+            cleanConfig['thinkingConfig'] = {'thinkingLevel': 'LOW'};
+          }
+
+          if (cleanConfig.isNotEmpty) {
             requestData['generationConfig'] = cleanConfig;
           }
+        } else if (!isTts && version != null && version >= 3.6) {
+          requestData = Map<String, dynamic>.from(data);
+          final updatedConfig = data.containsKey('generationConfig')
+              ? Map<String, dynamic>.from(data['generationConfig'])
+              : <String, dynamic>{};
+          updatedConfig['thinkingConfig'] = {'thinkingLevel': 'LOW'};
+          requestData['generationConfig'] = updatedConfig;
         }
         
         int retries = 0;
