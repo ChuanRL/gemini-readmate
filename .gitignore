@@ -1,10 +1,28 @@
+# Build & APK outputs
 *.apk
+build/
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+*.iml
+lib/l10n/generated/
+
+# Generated platform folders (created dynamically by CI/CD)
+android/
+ios/
+linux/
+macos/
+windows/
+web/
+
+# Local development, testing & AI agent files
 noupload/
+test/
+lib/main_showcase.dart
 .agents/
-PRD.md
-
-
-AGENTS.md
 .agent_rules.md
-
+AGENTS.md
+CLAUDE.md
+GEMINI.md
+PRD.md
 models.json

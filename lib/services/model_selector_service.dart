@@ -35,6 +35,12 @@ class ModelSelectorService {
     return true;
   }
 
+  /// 判斷是否為標準 Flash 層級模型（將 Gemini 4 Hydrogen 視同 Gemini 4 Flash，排除 Lite）
+  static bool _isFlashNonLite(String lowerName) {
+    final isFlashTier = lowerName.contains('flash') || lowerName.contains('gemini-4-hydrogen');
+    return isFlashTier && !lowerName.contains('lite');
+  }
+
   /// 取出最新兩代 flash 版本號 (排除 lite)
   static List<double> _getTopTwoFlashVersions(List<dynamic> models, int validKeyCount) {
     Set<double> flashVersions = {};
@@ -42,7 +48,7 @@ class ModelSelectorService {
       if (m is! Map<String, dynamic>) continue;
       if (_isVisionModel(m, validKeyCount)) {
         String name = (m['name'] ?? '').toString().toLowerCase();
-        if (name.contains('flash') && !name.contains('lite')) {
+        if (_isFlashNonLite(name)) {
           flashVersions.add(_extractVersion(name));
         }
       }
@@ -65,7 +71,7 @@ class ModelSelectorService {
     double score = majorVersion * 1000000.0; 
     
     if (name.contains('lite')) score += 500000.0;
-    else if (name.contains('flash')) score += 300000.0;
+    else if (_isFlashNonLite(name)) score += 300000.0;
     
     score += minorVersion * 1000.0;
     
@@ -90,7 +96,7 @@ class ModelSelectorService {
     
     double score = majorVersion * 1000000.0;
     
-    if (name.contains('flash') && !name.contains('lite')) {
+    if (_isFlashNonLite(name)) {
       score += 500000.0;
     } else if (name.contains('lite')) {
       score += 100000.0; // lite penalty for layout
