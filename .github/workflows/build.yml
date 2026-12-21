@@ -37,7 +37,9 @@ jobs:
           cache: true
           
       - name: Create Platform Folders
-        run: flutter create . --platforms android --org com.chuanrl
+        run: |
+          flutter create . --platforms android --org com.chuanrl
+          rm -f test/widget_test.dart
           
       - name: Patch Android SDK versions and packaging
         run: |
