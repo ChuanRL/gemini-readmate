@@ -53,9 +53,15 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
   // 播放佇列與狀態
   List<_AudioChunk> _chunks = [];
   int _currentPlayingIndex = -1;
-  bool _isPrefetching = false;
+  int? _prefetchSessionId;
+  bool _prefetchPending = false;
+  bool _isOcrFinished = false;
+  bool _isChunkPlaying = false;
+  bool _isChunkPaused = false;
   bool _isStartingPlayback = false;
   int _pageSessionId = 0;
+  StreamSubscription<void>? _playerCompleteSubscription;
+  StreamSubscription<String>? _playerLogSubscription;
   
   final ScrollController _logScrollController = ScrollController();
 
@@ -74,6 +80,7 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
 
   // 影像穩定度偵測相關變數
   bool _isDetecting = false;
+  bool _isCapturing = false;
   int _stableFrameCount = 0;
   List<int>? _previousLuminance;
   static const int _stabilityThreshold = 15; // 容忍的像素平均差異 (越低越嚴格)
@@ -96,22 +103,28 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
     _initAudioPlayer();
     
     // 監聽播放完成事件，自動播放下一句
-    _audioPlayer.onPlayerComplete.listen((_) async {
-      if (mounted && _state == ReaderState.reading) {
-        if (_currentPlayingIndex >= 0 && _currentPlayingIndex < _chunks.length) {
-          final currentChunk = _chunks[_currentPlayingIndex];
-          if (currentChunk.isTitle) {
-            _addDebugLog('💤 標題播畢，暫停 0.8 秒換氣...');
-            await Future.delayed(const Duration(milliseconds: 800));
-          }
+    _playerCompleteSubscription = _audioPlayer.onPlayerComplete.listen((_) async {
+      final int sessionId = _pageSessionId;
+      _isChunkPlaying = false;
+      _isChunkPaused = false;
+      if (!mounted || sessionId != _pageSessionId || _state != ReaderState.reading) {
+        return;
+      }
+      if (_currentPlayingIndex >= 0 && _currentPlayingIndex < _chunks.length) {
+        final currentChunk = _chunks[_currentPlayingIndex];
+        if (currentChunk.isTitle) {
+          _addDebugLog('💤 標題播畢，暫停 0.8 秒換氣...');
+          await Future.delayed(const Duration(milliseconds: 800));
         }
+      }
+      if (mounted && sessionId == _pageSessionId && _state == ReaderState.reading) {
         _playNextChunk();
       }
     });
   }
 
   Future<void> _initAudioPlayer() async {
-    _audioPlayer.onLog.listen((msg) {
+    _playerLogSubscription = _audioPlayer.onLog.listen((msg) {
       _addDebugLog('🔊 [AudioPlayer] $msg');
     });
     try {
@@ -198,11 +211,24 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
           TextButton(
             onPressed: () {
               Navigator.pop(ctx);
+              _pageSessionId++;
+              _isOcrFinished = false;
+              _isChunkPlaying = false;
+              _isChunkPaused = false;
+              _isStartingPlayback = false;
+              _prefetchSessionId = null;
+              _prefetchPending = false;
+              _audioPlayer.stop();
+              GeminiService.cancelRequest();
+              final oldChunks = List<_AudioChunk>.from(_chunks);
               setState(() {
                 _state = ReaderState.scanning; // 強制切回相機模式
                 _displayText = '';
+                _chunks.clear();
+                _currentPlayingIndex = -1;
                 _isConnecting = false;
               });
+              _cleanupChunkFiles(oldChunks);
               
               // 給予人類 3 秒的絕對安全期 (發呆/舉起手)，
               // 3 秒後才啟動防手震偵測 (此後需保持畫面穩定約 2 秒才會觸發拍照)
@@ -246,105 +272,152 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
   DateTime? _scanStartTime;
 
   /// 啟動影像串流進行穩定度偵測
-  void _startStabilityDetection() {
+  Future<void> _startStabilityDetection() async {
     if (_controller == null || !_controller!.value.isInitialized || _isDetecting) return;
     _isDetecting = true;
     _stableFrameCount = 0;
     _previousLuminance = null; // 這裡的 previousLuminance 將作為「基準幀 (Reference Frame)」
     _scanStartTime = DateTime.now(); // 紀錄開始時間
 
-    _controller!.startImageStream((CameraImage image) {
-      if (_state != ReaderState.scanning || _isConnecting) return;
+    // 保留 Android 15 CameraX Session（拍照前不呼叫 stopImageStream）：
+    // 若底層串流仍在運行，直接復用既有 callback，避免重複呼叫 startImageStream() 拋出 CameraException。
+    if (_controller!.value.isStreamingImages) {
+      return;
+    }
 
-      // 【新增】：給予人類 2 秒的反應時間，剛開啟或剛翻完頁的頭 2 秒絕對不要拍照
-      if (_scanStartTime != null && DateTime.now().difference(_scanStartTime!).inSeconds < 2) {
-         return;
-      }
+    try {
+      await _controller!.startImageStream((CameraImage image) {
+        if (!_isDetecting || _state != ReaderState.scanning || _isConnecting) return;
 
-      final plane = image.planes[0]; // Y-plane (亮度)
-      final bytes = plane.bytes;
-      final width = image.width;
-      final height = image.height;
-      
-      // 抽樣中間一列的像素 (約 50 個點)，降低 CPU 負載
-      final step = height ~/ 50;
-      if (step <= 0) return;
-      
-      final currentLuminance = <int>[];
-      final centerX = width ~/ 2;
-      final bytesPerPixel = plane.bytesPerPixel ?? 1;
-      
-      for (var y = 0; y < height; y += step) {
-        final index = y * plane.bytesPerRow + centerX * bytesPerPixel;
-        if (index < bytes.length) {
-          currentLuminance.add(bytes[index]);
+        // 【新增】：給予人類 2 秒的反應時間，剛開啟或剛翻完頁的頭 2 秒絕對不要拍照
+        if (_scanStartTime != null && DateTime.now().difference(_scanStartTime!).inSeconds < 2) {
+           return;
         }
-      }
 
-      if (_previousLuminance == null) {
-        // 第一張畫面作為初始基準幀
-        _previousLuminance = currentLuminance;
-        return;
-      }
-
-      if (_previousLuminance!.length == currentLuminance.length) {
-        int totalDiff = 0;
-        for (var i = 0; i < currentLuminance.length; i++) {
-          totalDiff += (currentLuminance[i] - _previousLuminance![i]).abs();
-        }
-        final avgDiff = totalDiff / currentLuminance.length;
+        final plane = image.planes[0]; // Y-plane (亮度)
+        final bytes = plane.bytes;
+        final width = image.width;
+        final height = image.height;
         
-        // 黃金配置：與「基準幀」進行比對
-        if (avgDiff < _stabilityThreshold) {
-          // 畫面相對於基準幀是穩定的
-          _stableFrameCount++;
-          if (_stableFrameCount >= _requiredStableFrames) {
-            _triggerAutoCapture();
+        // 抽樣中間一列的像素 (約 50 個點)，降低 CPU 負載
+        final step = height ~/ 50;
+        if (step <= 0) return;
+        
+        final currentLuminance = <int>[];
+        final centerX = width ~/ 2;
+        final bytesPerPixel = plane.bytesPerPixel ?? 1;
+        
+        for (var y = 0; y < height; y += step) {
+          final index = y * plane.bytesPerRow + centerX * bytesPerPixel;
+          if (index < bytes.length) {
+            currentLuminance.add(bytes[index]);
           }
-        } else {
-          // 畫面變動超過門檻 (可能正在翻書或移動)
-          // 刷新基準幀，重新計算計時器
-          _stableFrameCount = 0;
-          _previousLuminance = currentLuminance;
         }
-      }
-    });
+
+        if (_previousLuminance == null) {
+          // 第一張畫面作為初始基準幀
+          _previousLuminance = currentLuminance;
+          return;
+        }
+
+        if (_previousLuminance!.length == currentLuminance.length) {
+          int totalDiff = 0;
+          for (var i = 0; i < currentLuminance.length; i++) {
+            totalDiff += (currentLuminance[i] - _previousLuminance![i]).abs();
+          }
+          final avgDiff = totalDiff / currentLuminance.length;
+          
+          // 黃金配置：與「基準幀」進行比對
+          if (avgDiff < _stabilityThreshold) {
+            // 畫面相對於基準幀是穩定的
+            _stableFrameCount++;
+            if (_stableFrameCount >= _requiredStableFrames) {
+              _triggerAutoCapture();
+            }
+          } else {
+            // 畫面變動超過門檻 (可能正在翻書或移動)
+            // 刷新基準幀，重新計算計時器
+            _stableFrameCount = 0;
+            _previousLuminance = currentLuminance;
+          }
+        }
+      });
+    } on CameraException catch (e) {
+      _isDetecting = false;
+      _addDebugLog('⚠️ startImageStream 失敗: ${e.code} ${e.description ?? ''}');
+    }
   }
 
   /// 達成穩定條件，觸發拍照
   Future<void> _triggerAutoCapture() async {
-    if (_isConnecting || _state != ReaderState.scanning) return;
+    if (_isConnecting || _isCapturing || _state != ReaderState.scanning) return;
     await _captureAndSend();
   }
   /// 拍照並傳送給 Gemini
   Future<void> _captureAndSend() async {
-    if (_controller == null || !_controller!.value.isInitialized) return;
+    if (_controller == null || !_controller!.value.isInitialized || _isCapturing) return;
 
-    // 拍照前必須停止影像串流
-    if (_isDetecting) {
-      // 修復 Android 15 CameraX 硬體死鎖：不要呼叫 stopImageStream 拆毀 Session，直接取消偵測旗標即可
-      _isDetecting = false;
-    }
+    // 僅鎖定 getValidApiKeys() 與 takePicture()，避免 OCR 期間換頁造成跨頁鎖殘留
+    _isCapturing = true;
+    // 拍照前取消偵測旗標（修復 Android 15 CameraX 硬體死鎖：不要呼叫 stopImageStream 拆毀 Session）
+    _isDetecting = false;
 
-    final validKeys = await StorageService.getValidApiKeys();
-    final apiKey = validKeys.isNotEmpty ? validKeys.first : null;
-    if (apiKey == null || apiKey.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(AppLocalizations.of(context)!.api_key_error_empty)),
-      );
-      _startStabilityDetection(); // 恢復串流
+    XFile? image;
+    int? createdSessionId;
+    try {
+      final validKeys = await StorageService.getValidApiKeys();
+      if (!mounted) return;
+      final apiKey = validKeys.isNotEmpty ? validKeys.first : null;
+      if (apiKey == null || apiKey.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(AppLocalizations.of(context)!.api_key_error_empty)),
+        );
+        _startStabilityDetection(); // 恢復串流
+        return;
+      }
+
+      // 初始化 TTS 狀態機並於 takePicture() 前遞增 sessionId
+      createdSessionId = ++_pageSessionId;
+      _cleanupChunkFiles(_chunks);
+      _chunks.clear();
+      _currentSizeIdx = 0;
+      _pendingSentences.clear();
+      // _ttsRequestTimes.clear(); // 移除以維持跨頁全域防護
+      _isOcrFinished = false;
+      _isChunkPlaying = false;
+      _isChunkPaused = false;
+      _isStartingPlayback = false;
+      _prefetchSessionId = null;
+      _prefetchPending = false;
+      _currentPlayingIndex = -1;
+
+      setState(() {
+        _state = ReaderState.reading;
+        _displayText = '';
+        _debugLogs = '';
+        _isConnecting = true;
+      });
+
+      image = await _controller!.takePicture();
+    } catch (e) {
+      if (createdSessionId != null && createdSessionId != _pageSessionId) return;
+      _addDebugLog('❌ 拍照發生錯誤: $e');
+      _showErrorDialog(e.toString());
+      if (mounted) {
+        setState(() {
+          _state = ReaderState.scanning;
+          _isConnecting = false;
+        });
+      }
       return;
+    } finally {
+      _isCapturing = false;
     }
 
-    setState(() {
-      _state = ReaderState.reading;
-      _displayText = '';
-      _debugLogs = '';
-      _isConnecting = true;
-    });
+    if (!mounted || image == null || createdSessionId == null || createdSessionId != _pageSessionId) return;
+    final int sessionId = createdSessionId;
 
     try {
-      final image = await _controller!.takePicture();
       final imagePath = image.path;
 
       _addDebugLog('【階段一】開始影像辨識...');
@@ -355,27 +428,16 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
       List<List<Map<String, dynamic>>?> outOfOrderBlocks = [];
       int lastProcessedIndex = 0;
       bool isFirstChunk = true;
-
-      // 初始化 TTS 狀態機
-      _pageSessionId++;
-      _cleanupChunkFiles(_chunks);
-      _chunks.clear();
-      _currentSizeIdx = 0;
-      _pendingSentences.clear();
-      // _ttsRequestTimes.clear(); // 移除以維持跨頁全域防護
-      _isPrefetching = false;
-      _isStartingPlayback = false;
-      _currentPlayingIndex = -1;
       
       await for (final data in GeminiService.extractTextFromImageStream(imagePath: imagePath, 
         
         onLog: (msg) {
-          if (mounted) {
+          if (mounted && sessionId == _pageSessionId) {
             _addDebugLog(msg);
           }
         },
       )) {
-        if (!mounted) break;
+        if (!mounted || sessionId != _pageSessionId) break;
 
         if (data['isBook'] == false) {
           isBook = false;
@@ -423,12 +485,12 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
       }
       
       stopwatch.stop();
+      if (!mounted || sessionId != _pageSessionId) return;
       _addDebugLog('影像辨識完成 (總耗時: ${stopwatch.elapsedMilliseconds}ms)');
 
-      if (!mounted) return;
-
-      // 強制輸出剩餘句子
+      // 強制輸出剩餘句子並標記 OCR 結束
       _processNewBlocks([], isLast: true);
+      _isOcrFinished = true;
 
       if (isQuotaExceeded) {
         _addDebugLog('❌ Quota Exceeded across all keys');
@@ -451,19 +513,28 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
       setState(() {
         _isConnecting = false;
       });
+
+      // 若前面區塊已播畢且無新 Chunk 產生，觸發結尾轉為 paused
+      if (mounted &&
+          sessionId == _pageSessionId &&
+          _state == ReaderState.reading &&
+          !_isStartingPlayback &&
+          !_isChunkPlaying &&
+          _currentPlayingIndex + 1 >= _chunks.length) {
+        _playNextChunk();
+      }
     } catch (e) {
+      if (!mounted || sessionId != _pageSessionId) return;
       _addDebugLog('❌ 發生錯誤: $e');
       _showErrorDialog(e.toString());
-      if (mounted) {
-        setState(() {
-          if (_displayText.isNotEmpty && _displayText != AppLocalizations.of(context)!.error_fallback) {
-            _state = ReaderState.paused; // 保留文字在畫面上
-          } else {
-            _state = ReaderState.scanning; // 沒有文字時回到掃描模式
-          }
-          _isConnecting = false;
-        });
-      }
+      setState(() {
+        if (_displayText.isNotEmpty && _displayText != AppLocalizations.of(context)!.error_fallback) {
+          _state = ReaderState.paused; // 保留文字在畫面上
+        } else {
+          _state = ReaderState.scanning; // 沒有文字時回到掃描模式
+        }
+        _isConnecting = false;
+      });
     }
   }
 
@@ -549,129 +620,159 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
 
   /// 背景預載接下來的句子 (邊播邊預載：最多只超前下載目前播放段 + 1，以節省 TTS RPD)
   Future<void> _prefetchNextChunks() async {
-    if (_isPrefetching) return;
-    _isPrefetching = true;
+    final int sessionId = _pageSessionId;
+    if (!mounted || _state != ReaderState.reading) return;
+    if (_prefetchSessionId == sessionId) {
+      // 同頁已有預載任務執行中（可能處於冷卻等待），標記待補跑以避免遺漏下一段
+      _prefetchPending = true;
+      return;
+    }
+    _prefetchSessionId = sessionId;
+    _prefetchPending = false;
 
     try {
-      final int maxAllowedIndex = _currentPlayingIndex + 1;
-      for (int i = 0; i < _chunks.length && i <= maxAllowedIndex; i++) {
-        if (_state == ReaderState.paused) {
-           _addDebugLog('⏸️ 暫停狀態，停止預載背景佇列');
-           break;
-        }
-
-        final chunk = _chunks[i];
-        if (!chunk.isReady && !chunk.isFetching && !chunk.isError) {
-          chunk.isFetching = true;
-          final int sessionId = _pageSessionId;
-          
-          // --- 滑動視窗 3 RPM 防護與 3 秒安全間距 ---
-          if (_ttsRequestTimes.isNotEmpty) {
-            // 確保與上一次發送間隔至少 3 秒，避免模型回傳亂序或突發擁塞
-            final timeSinceLast = DateTime.now().difference(_ttsRequestTimes.last);
-            if (timeSinceLast.inSeconds < 3) {
-              await Future.delayed(Duration(seconds: 3 - timeSinceLast.inSeconds));
-            }
-          }
-
-          if (_ttsRequestTimes.length >= 3) {
-            // 檢查倒數第 3 次請求的時間 (動態 3 RPM 限制)
-            final oldestRelevantRequest = _ttsRequestTimes[_ttsRequestTimes.length - 3];
-            final timeSinceOldest = DateTime.now().difference(oldestRelevantRequest);
+      do {
+        _prefetchPending = false;
+        final int maxAllowedIndex = _currentPlayingIndex + 1;
+        for (int i = 0;
+            i < _chunks.length &&
+                i <= maxAllowedIndex &&
+                mounted &&
+                sessionId == _pageSessionId &&
+                _state == ReaderState.reading;
+            i++) {
+          final chunk = _chunks[i];
+          if (!chunk.isReady && !chunk.isFetching && !chunk.isError) {
+            chunk.isFetching = true;
             
-            // 必須大於 65 秒 (含冗餘)
-            if (timeSinceOldest.inSeconds < 65) {
-              final waitSeconds = 65 - timeSinceOldest.inSeconds;
-              _addDebugLog('⏳ 滑動視窗防護啟動：需冷卻 $waitSeconds 秒以避免 429');
-              await Future.delayed(Duration(seconds: waitSeconds));
-            }
-          }
-          
-          if (!mounted || sessionId != _pageSessionId || _state == ReaderState.paused) {
-            chunk.isFetching = false;
-            break;
-          }
-
-          // 紀錄本次請求時間
-          _ttsRequestTimes.add(DateTime.now());
-          // ------------------------------------------
-
-          _addDebugLog('開始下載 Chunk ${i + 1} (長度: ${chunk.text.length}字)');
-          
-          final stopwatch = Stopwatch()..start();
-          // 呼叫語音 TTS 背景服務 (No await)
-          () async {
-            try {
-              final savedPrompt = StorageService.getPrompt();
-              final defaultPrompt = AppLocalizations.of(context)!.settings_prompt_example;
-              final userPrompt = savedPrompt.isNotEmpty ? savedPrompt : defaultPrompt;
-              await GeminiService.generateAudioFromBlocks(
-                blocks: [
-                  {
-                    'block_type': chunk.isTitle ? 'TITLE' : 'STORY_TEXT',
-                    'text': chunk.text
-                  }
-                ],
-                userPrompt: userPrompt,
-                onLog: (msg) {
-                  if (mounted && sessionId == _pageSessionId) {
-                    _addDebugLog(msg);
-                  }
-                },
-                onAudioReceived: (Uint8List audioBytes, String mimeType) async {
-                  if (!mounted || sessionId != _pageSessionId) return;
-                  final tempDir = await getTemporaryDirectory();
-                  File file;
-                  if (mimeType.contains('pcm') || mimeType.contains('L16') || mimeType.contains('l16')) {
-                    final wavData = _addWavHeader(audioBytes, 24000, 1);
-                    file = File('${tempDir.path}/p${sessionId}_chunk_$i.wav');
-                    await file.writeAsBytes(wavData, flush: true);
-                  } else {
-                    String ext = '.mp3';
-                    if (mimeType.contains('wav')) ext = '.wav';
-                    if (mimeType.contains('ogg')) ext = '.ogg';
-                    file = File('${tempDir.path}/p${sessionId}_chunk_$i$ext');
-                    await file.writeAsBytes(audioBytes, flush: true);
-                  }
-                  
-                  chunk.audioFilePath = file.path;
-                  chunk.isReady = true;
-                  chunk.isFetching = false;
-                  _addDebugLog('✅ Chunk ${i + 1} 下載完成 (${stopwatch.elapsedMilliseconds}ms)');
-
-                  // 如果目前處於朗讀狀態，且未在播放，立刻播放！
-                  if (_state == ReaderState.reading &&
-                      !_isStartingPlayback &&
-                      _currentPlayingIndex < i &&
-                      _audioPlayer.state != PlayerState.playing) {
-                     _playNextChunk();
-                  }
-                },
-              );
-            } catch (e) {
-              if (!mounted || sessionId != _pageSessionId) return;
-              chunk.isError = true;
-              chunk.isFetching = false;
-              _addDebugLog('❌ Chunk ${i + 1} 下載失敗: $e');
-              if (_state == ReaderState.reading &&
-                  !_isStartingPlayback &&
-                  _currentPlayingIndex == i - 1 &&
-                  _audioPlayer.state != PlayerState.playing) {
-                _playNextChunk();
+            // --- 滑動視窗 3 RPM 防護與 3 秒安全間距 ---
+            if (_ttsRequestTimes.isNotEmpty) {
+              // 確保與上一次發送間隔至少 3 秒，避免模型回傳亂序或突發擁塞
+              final timeSinceLast = DateTime.now().difference(_ttsRequestTimes.last);
+              if (timeSinceLast.inSeconds < 3) {
+                await Future.delayed(Duration(seconds: 3 - timeSinceLast.inSeconds));
               }
             }
-          }();
+
+            if (_ttsRequestTimes.length >= 3) {
+              // 檢查倒數第 3 次請求的時間 (動態 3 RPM 限制)
+              final oldestRelevantRequest = _ttsRequestTimes[_ttsRequestTimes.length - 3];
+              final timeSinceOldest = DateTime.now().difference(oldestRelevantRequest);
+              
+              // 必須大於 65 秒 (含冗餘)
+              if (timeSinceOldest.inSeconds < 65) {
+                final waitSeconds = 65 - timeSinceOldest.inSeconds;
+                _addDebugLog('⏳ 滑動視窗防護啟動：需冷卻 $waitSeconds 秒以避免 429');
+                await Future.delayed(Duration(seconds: waitSeconds));
+              }
+            }
+            
+            if (!mounted || sessionId != _pageSessionId || _state != ReaderState.reading) {
+              chunk.isFetching = false;
+              if (sessionId == _pageSessionId && _state == ReaderState.paused) {
+                _addDebugLog('⏸️ 暫停狀態，停止預載背景佇列');
+              }
+              return;
+            }
+
+            // 等待期間若已跳過此區塊，取消發送以節省 TTS RPD
+            if (i <= _currentPlayingIndex) {
+              chunk.isFetching = false;
+              continue;
+            }
+
+            // 紀錄本次請求時間
+            _ttsRequestTimes.add(DateTime.now());
+            // ------------------------------------------
+
+            _addDebugLog('開始下載 Chunk ${i + 1} (長度: ${chunk.text.length}字)');
+            
+            final stopwatch = Stopwatch()..start();
+            // 呼叫語音 TTS 背景服務 (No await)
+            () async {
+              try {
+                final savedPrompt = StorageService.getPrompt();
+                final defaultPrompt = AppLocalizations.of(context)!.settings_prompt_example;
+                final userPrompt = savedPrompt.isNotEmpty ? savedPrompt : defaultPrompt;
+                await GeminiService.generateAudioFromBlocks(
+                  blocks: [
+                    {
+                      'block_type': chunk.isTitle ? 'TITLE' : 'STORY_TEXT',
+                      'text': chunk.text
+                    }
+                  ],
+                  userPrompt: userPrompt,
+                  onLog: (msg) {
+                    if (mounted && sessionId == _pageSessionId) {
+                      _addDebugLog(msg);
+                    }
+                  },
+                  onAudioReceived: (Uint8List audioBytes, String mimeType) async {
+                    if (!mounted || sessionId != _pageSessionId) return;
+                    final tempDir = await getTemporaryDirectory();
+                    File file;
+                    if (mimeType.contains('pcm') || mimeType.contains('L16') || mimeType.contains('l16')) {
+                      final wavData = _addWavHeader(audioBytes, 24000, 1);
+                      file = File('${tempDir.path}/p${sessionId}_chunk_$i.wav');
+                      await file.writeAsBytes(wavData, flush: true);
+                    } else {
+                      String ext = '.mp3';
+                      if (mimeType.contains('wav')) ext = '.wav';
+                      if (mimeType.contains('ogg')) ext = '.ogg';
+                      file = File('${tempDir.path}/p${sessionId}_chunk_$i$ext');
+                      await file.writeAsBytes(audioBytes, flush: true);
+                    }
+                    
+                    if (!mounted || sessionId != _pageSessionId) return;
+                    chunk.audioFilePath = file.path;
+                    chunk.isReady = true;
+                    chunk.isFetching = false;
+                    _addDebugLog('✅ Chunk ${i + 1} 下載完成 (${stopwatch.elapsedMilliseconds}ms)');
+
+                    // 如果目前處於朗讀狀態，且未在起播／播放中，且正是下一個待播區塊，立刻播放！
+                    if (_state == ReaderState.reading &&
+                        !_isStartingPlayback &&
+                        !_isChunkPlaying &&
+                        _currentPlayingIndex == i - 1) {
+                       _playNextChunk();
+                    }
+                  },
+                );
+              } catch (e) {
+                if (!mounted || sessionId != _pageSessionId) return;
+                chunk.isError = true;
+                chunk.isFetching = false;
+                _addDebugLog('❌ Chunk ${i + 1} 下載失敗: $e');
+                if (_state == ReaderState.reading &&
+                    !_isStartingPlayback &&
+                    !_isChunkPlaying &&
+                    _currentPlayingIndex == i - 1) {
+                  _playNextChunk();
+                }
+              }
+            }();
+          }
         }
-      }
+      } while (_prefetchPending &&
+          mounted &&
+          sessionId == _pageSessionId &&
+          _state == ReaderState.reading);
     } finally {
-      _isPrefetching = false;
+      if (_prefetchSessionId == sessionId) {
+        _prefetchSessionId = null;
+        _prefetchPending = false;
+      }
     }
   }
 
   /// 播放下一句
   void _playNextChunk() async {
-    if (_isStartingPlayback) return;
+    if (_isStartingPlayback || _isChunkPlaying) return;
     if (_currentPlayingIndex + 1 >= _chunks.length) {
+      if (!_isOcrFinished) {
+        _addDebugLog('⏳ OCR 尚未結束，等待後續文字區塊...');
+        return;
+      }
       _addDebugLog('🎉 全部朗讀完畢');
       setState(() => _state = ReaderState.paused);
       return;
@@ -693,23 +794,37 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
         if (fileSize <= 0) {
           throw Exception('音訊檔大小為 0 bytes');
         }
+        if (!mounted || sessionId != _pageSessionId || _state != ReaderState.reading) {
+          return;
+        }
 
         _currentPlayingIndex = nextChunkIndex;
+        _isChunkPaused = false;
+        _isChunkPlaying = true;
         if (mounted) setState(() {}); // 更新 UI 高亮
 
         _addDebugLog('▶️ 開始播放 Chunk ${nextChunkIndex + 1} (${fileSize}B)');
         await _audioPlayer.play(DeviceFileSource(nextChunk.audioFilePath!));
 
-        // 目前這段開始播放後，再背景預載下一段 (Just-In-Time 節省 TTS RPD)
-        if (mounted && sessionId == _pageSessionId && _state == ReaderState.reading) {
-          _prefetchNextChunks();
+        if (!mounted || sessionId != _pageSessionId || _state != ReaderState.reading) {
+          if (sessionId == _pageSessionId) _isChunkPlaying = false;
+          return;
         }
+
+        // 目前這段開始播放後，再背景預載下一段 (Just-In-Time 節省 TTS RPD)
+        _prefetchNextChunks();
       } catch (e) {
+        if (sessionId == _pageSessionId) {
+          _isChunkPlaying = false;
+          _isChunkPaused = false;
+          _currentPlayingIndex = nextChunkIndex;
+          shouldAdvanceOnError = mounted && _state == ReaderState.reading;
+        }
         _addDebugLog('❌ Chunk ${nextChunkIndex + 1} 播放失敗: $e');
-        _currentPlayingIndex = nextChunkIndex;
-        shouldAdvanceOnError = mounted && sessionId == _pageSessionId && _state == ReaderState.reading;
       } finally {
-        _isStartingPlayback = false;
+        if (sessionId == _pageSessionId) {
+          _isStartingPlayback = false;
+        }
       }
       if (shouldAdvanceOnError) {
         _playNextChunk();
@@ -727,9 +842,26 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
   /// 暫停 / 繼續
   void _togglePause() async {
     if (_state == ReaderState.paused) {
+      final int sessionId = _pageSessionId;
       setState(() => _state = ReaderState.reading);
-      if (_audioPlayer.state == PlayerState.paused) {
-        await _audioPlayer.resume();
+      if (_isChunkPaused) {
+        _isChunkPaused = false;
+        _isChunkPlaying = true;
+        try {
+          await _audioPlayer.resume();
+          if (!mounted || sessionId != _pageSessionId || _state != ReaderState.reading) {
+            if (sessionId == _pageSessionId) _isChunkPlaying = false;
+            return;
+          }
+        } catch (e) {
+          if (sessionId == _pageSessionId) {
+            _isChunkPlaying = false;
+            _addDebugLog('⚠️ resume 失敗，改嘗試播放下一段: $e');
+            if (mounted && _state == ReaderState.reading) {
+              _playNextChunk();
+            }
+          }
+        }
       } else {
         // 如果是在等待下載中被暫停，恢復時嘗試播放下一個就緒的 Chunk
         _playNextChunk();
@@ -737,39 +869,60 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
       
       // 恢復背景預載佇列
       StorageService.getValidApiKeys().then((keys) {
-        if (keys.isNotEmpty) _prefetchNextChunks();
+        if (mounted &&
+            sessionId == _pageSessionId &&
+            keys.isNotEmpty &&
+            _state == ReaderState.reading) {
+          _prefetchNextChunks();
+        }
       });
     } else {
-      await _audioPlayer.pause();
+      final wasPlaying = _isChunkPlaying;
+      _isChunkPlaying = false;
+      _isChunkPaused = wasPlaying;
       setState(() => _state = ReaderState.paused);
+      await _audioPlayer.pause();
     }
   }
 
   /// 下一頁（返回掃描模式）
   void _nextPage() async {
     _pageSessionId++;
-    await _audioPlayer.stop();
-    GeminiService.cancelRequest(); // 取消可能還在進行的 API 請求
-    _cleanupChunkFiles(_chunks);
+    _isOcrFinished = false;
+    _isChunkPlaying = false;
+    _isChunkPaused = false;
+    _isStartingPlayback = false;
+    _prefetchSessionId = null;
+    _prefetchPending = false;
+    final oldChunks = List<_AudioChunk>.from(_chunks);
     setState(() {
       _state = ReaderState.scanning;
       _displayText = '';
       _chunks.clear();
       _currentPlayingIndex = -1;
-      _isStartingPlayback = false;
       _isConnecting = false;
       _scanStartTime = DateTime.now(); // 下一頁也給 2 秒反應時間
     });
-    _startStabilityDetection(); // 重新啟動穩定度偵測
+    await _audioPlayer.stop();
+    GeminiService.cancelRequest(); // 取消可能還在進行的 API 請求
+    _cleanupChunkFiles(oldChunks);
+    if (mounted && _state == ReaderState.scanning) {
+      _startStabilityDetection(); // 重新啟動穩定度偵測
+    }
   }
 
   @override
   void dispose() {
-    if (_isDetecting) {
-      _controller?.stopImageStream();
+    if (_controller?.value.isStreamingImages ?? false) {
+      try {
+        _controller?.stopImageStream().catchError((_) {});
+      } catch (_) {}
     }
+    _isDetecting = false;
     _controller?.dispose();
     _cleanupChunkFiles(_chunks);
+    _playerCompleteSubscription?.cancel();
+    _playerLogSubscription?.cancel();
     _audioPlayer.dispose();
     _logScrollController.dispose();
     GeminiService.cancelRequest();
@@ -911,8 +1064,10 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
               opacity: 0.3,
               child: GestureDetector(
                 onLongPress: () async {
-                  if (_isDetecting) {
-                    await _controller?.stopImageStream();
+                  if (_controller?.value.isStreamingImages ?? false) {
+                    try {
+                      await _controller?.stopImageStream();
+                    } catch (_) {}
                     _isDetecting = false;
                   }
                   await _controller?.pausePreview();
