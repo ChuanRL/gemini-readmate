@@ -2,7 +2,7 @@ name: Build Android APK
 
 on:
   push:
-    branches: [ "main", "master" ]
+    branches: [ "main", "master", "fix/*" ]
   workflow_dispatch:
 
 
@@ -42,7 +42,7 @@ jobs:
       - name: Patch Android SDK versions and packaging
         run: |
           sed -i 's/compileSdk = flutter.compileSdkVersion/compileSdk = 36/' android/app/build.gradle.kts
-          sed -i '/compileSdk = 36/a \    packagingOptions { jniLibs { useLegacyPackaging = true } }' android/app/build.gradle.kts
+          sed -i '/compileSdk = 36/a \    packaging { jniLibs { useLegacyPackaging = true } }' android/app/build.gradle.kts
           sed -i 's/minSdk = flutter.minSdkVersion/minSdk = 28/' android/app/build.gradle.kts
           sed -i 's/targetSdk = flutter.targetSdkVersion/targetSdk = 34/' android/app/build.gradle.kts
           sed -i 's/JavaVersion.VERSION_1_8/JavaVersion.VERSION_17/g' android/app/build.gradle.kts
@@ -173,6 +173,12 @@ jobs:
       - name: Generate Localizations
         run: flutter gen-l10n
 
+      - name: Analyze Code
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings
+
+      - name: Run Unit Tests
+        run: flutter test
+
       - name: Build APK
         run: flutter build apk --release
         
@@ -180,11 +186,22 @@ jobs:
         run: |
           VERSION=$(grep '^version:' pubspec.yaml | awk '{print $2}' | cut -d '+' -f 1)
           APK_NAME="GeminiReadMate-v${VERSION}.apk"
+          ARTIFACT_APK="GeminiReadMate-v${VERSION}-run${GITHUB_RUN_NUMBER}.apk"
           mv build/app/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/$APK_NAME
+          cp build/app/outputs/flutter-apk/$APK_NAME build/app/outputs/flutter-apk/$ARTIFACT_APK
           echo "APK_NAME=$APK_NAME" >> $GITHUB_ENV
+          echo "ARTIFACT_APK=$ARTIFACT_APK" >> $GITHUB_ENV
           echo "VERSION=$VERSION" >> $GITHUB_ENV
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: GeminiReadMate-v${{ env.VERSION }}-run${{ github.run_number }}.apk
+          path: build/app/outputs/flutter-apk/${{ env.ARTIFACT_APK }}
+          archive: false
           
       - name: Create Release and Upload APK
+        if: github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v3
         with:
           files: build/app/outputs/flutter-apk/${{ env.APK_NAME }}

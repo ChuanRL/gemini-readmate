@@ -17,7 +17,8 @@ web/
 
 # Local development, testing & AI agent files
 noupload/
-test/
+test/*
+!test/tts_normalize_test.dart
 lib/main_showcase.dart
 .agents/
 .agent_rules.md

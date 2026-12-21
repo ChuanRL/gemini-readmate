@@ -118,8 +118,7 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
       await _audioPlayer.setAudioContext(
         AudioContext(
           android: AudioContextAndroid(
-            isSpeakerphoneOn: false,
-            stayAwake: true,
+            stayAwake: false,
             contentType: AndroidContentType.speech,
             usageType: AndroidUsageType.media,
             audioFocus: AndroidAudioFocus.gain,

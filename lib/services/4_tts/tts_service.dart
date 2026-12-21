@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart';
+
 import '../core/gemini_api_client.dart';
 
 class TtsService {
@@ -43,12 +45,31 @@ class TtsService {
         bytes[8] == 0x57 && bytes[9] == 0x41 && bytes[10] == 0x56 && bytes[11] == 0x45; // WAVE
   }
 
-  static bool _hasMp3Header(Uint8List bytes) {
+  @visibleForTesting
+  static bool hasMp3Header(Uint8List bytes) {
     if (bytes.length >= 3 && bytes[0] == 0x49 && bytes[1] == 0x44 && bytes[2] == 0x33) {
       return true; // ID3
     }
-    if (bytes.length >= 2 && bytes[0] == 0xFF && (bytes[1] & 0xE0) == 0xE0) {
-      return true; // MPEG frame sync
+    if (bytes.length >= 4) {
+      final b0 = bytes[0];
+      final b1 = bytes[1];
+      final b2 = bytes[2];
+      final b3 = bytes[3];
+      final hasSync = b0 == 0xFF && (b1 & 0xE0) == 0xE0; // 11-bit frame sync
+      final versionBits = (b1 >> 3) & 0x03; // 01 reserved
+      final layerBits = (b1 >> 1) & 0x03; // 00 reserved
+      final bitrateIndex = (b2 >> 4) & 0x0F; // 0000 free, 1111 bad
+      final sampleRateIndex = (b2 >> 2) & 0x03; // 11 reserved
+      final emphasisBits = b3 & 0x03; // 10 reserved
+      if (hasSync &&
+          versionBits != 0x01 &&
+          layerBits != 0x00 &&
+          bitrateIndex != 0x00 &&
+          bitrateIndex != 0x0F &&
+          sampleRateIndex != 0x03 &&
+          emphasisBits != 0x02) {
+        return true;
+      }
     }
     return false;
   }
@@ -58,28 +79,105 @@ class TtsService {
         bytes[0] == 0x4F && bytes[1] == 0x67 && bytes[2] == 0x67 && bytes[3] == 0x53; // OggS
   }
 
-  /// 依二進位檔頭與 mimeType 正規化音訊輸出，避免對已是 WAV/MP3/OGG 的回應重複補上 WAV 檔頭
-  static ({Uint8List bytes, String mimeType}) _normalizeAudio(Uint8List rawBytes, String rawMimeType) {
-    final lowerMime = rawMimeType.toLowerCase();
+  /// 解析 RIFF/WAVE 子區塊，僅保留 fmt (PCM) 與精確長度的 data 區塊重建 44-byte WAV；
+  /// 若遇到非 PCM、異常長度或結構不完整則保守回傳 null，由呼叫端維持原樣。
+  static Uint8List? _rebuildCleanPcmWav(Uint8List rawBytes) {
+    if (!_hasWavHeader(rawBytes)) return null;
 
-    if (_hasWavHeader(rawBytes)) {
-      return (bytes: rawBytes, mimeType: 'audio/wav');
-    }
-    if (_hasMp3Header(rawBytes) || lowerMime.contains('mpeg') || lowerMime.contains('mp3')) {
-      return (bytes: rawBytes, mimeType: 'audio/mpeg');
-    }
-    if (_hasOggHeader(rawBytes) || lowerMime.contains('ogg')) {
-      return (bytes: rawBytes, mimeType: 'audio/ogg');
+    final bdata = ByteData.sublistView(rawBytes);
+    int offset = 12;
+
+    int? audioFormat;
+    int? channels;
+    int? sampleRate;
+    int? bitDepth;
+    int? dataStart;
+    int? dataSize;
+
+    while (offset + 8 <= rawBytes.length) {
+      final id0 = rawBytes[offset];
+      final id1 = rawBytes[offset + 1];
+      final id2 = rawBytes[offset + 2];
+      final id3 = rawBytes[offset + 3];
+      final chunkSize = bdata.getUint32(offset + 4, Endian.little);
+      final payloadStart = offset + 8;
+      final remaining = rawBytes.length - payloadStart;
+
+      // 明確排除 0xFFFFFFFF 與越界長度，保守維持原樣
+      if (chunkSize == 0xFFFFFFFF || chunkSize > remaining) {
+        return null;
+      }
+
+      // "fmt "
+      if (id0 == 0x66 && id1 == 0x6D && id2 == 0x74 && id3 == 0x20) {
+        if (chunkSize < 16) return null;
+        audioFormat = bdata.getUint16(payloadStart, Endian.little);
+        channels = bdata.getUint16(payloadStart + 2, Endian.little);
+        sampleRate = bdata.getUint32(payloadStart + 4, Endian.little);
+        bitDepth = bdata.getUint16(payloadStart + 14, Endian.little);
+      } else if (id0 == 0x64 && id1 == 0x61 && id2 == 0x74 && id3 == 0x61) {
+        // "data"
+        if (chunkSize == 0) return null;
+        dataStart = payloadStart;
+        dataSize = chunkSize;
+      }
+
+      // RIFF 子區塊依 2-byte 對齊
+      offset = payloadStart + chunkSize + (chunkSize & 1);
     }
 
+    if (audioFormat != 1 ||
+        channels == null ||
+        channels <= 0 ||
+        sampleRate == null ||
+        sampleRate <= 0 ||
+        bitDepth == null ||
+        bitDepth <= 0 ||
+        bitDepth % 8 != 0 ||
+        dataStart == null ||
+        dataSize == null ||
+        dataSize == 0xFFFFFFFF ||
+        dataSize <= 0 ||
+        dataStart + dataSize > rawBytes.length) {
+      return null;
+    }
+
+    final pcmData = Uint8List.sublistView(rawBytes, dataStart, dataStart + dataSize);
+    return _addWavHeader(pcmData, sampleRate, channels, bitDepth);
+  }
+
+  static Uint8List _wrapRawPcm(Uint8List rawBytes, String rawMimeType) {
     int sampleRate = 24000;
     final rateMatch = RegExp(r'rate=(\d+)', caseSensitive: false).firstMatch(rawMimeType);
     if (rateMatch != null) {
       sampleRate = int.tryParse(rateMatch.group(1)!) ?? 24000;
     }
+    return _addWavHeader(rawBytes, sampleRate, 1, 16);
+  }
 
-    final wavBytes = _addWavHeader(rawBytes, sampleRate, 1, 16);
-    return (bytes: wavBytes, mimeType: 'audio/wav');
+  /// 依二進位檔頭與 mimeType 正規化音訊輸出：
+  /// 1. 標準 PCM WAV 剔除尾端非音訊區塊（如 C2PA），異常長度則保守維持原樣
+  /// 2. 優先依 mimeType（pcm / l16）補上單次 WAV 檔頭，避免負值樣本誤判為 MP3
+  /// 3. 其餘依 OGG / ID3 / 嚴格 4-byte MPEG Frame Header / MP3 mimeType 判斷
+  @visibleForTesting
+  static ({Uint8List bytes, String mimeType}) normalizeAudio(Uint8List rawBytes, String rawMimeType) {
+    final lowerMime = rawMimeType.toLowerCase();
+
+    if (_hasWavHeader(rawBytes)) {
+      final cleanWav = _rebuildCleanPcmWav(rawBytes);
+      return (bytes: cleanWav ?? rawBytes, mimeType: 'audio/wav');
+    }
+    if (lowerMime.contains('pcm') || lowerMime.contains('l16')) {
+      return (bytes: _wrapRawPcm(rawBytes, rawMimeType), mimeType: 'audio/wav');
+    }
+    if (_hasOggHeader(rawBytes) || lowerMime.contains('ogg')) {
+      return (bytes: rawBytes, mimeType: 'audio/ogg');
+    }
+    if (hasMp3Header(rawBytes) || lowerMime.contains('mpeg') || lowerMime.contains('mp3')) {
+      return (bytes: rawBytes, mimeType: 'audio/mpeg');
+    }
+
+    return (bytes: _wrapRawPcm(rawBytes, rawMimeType), mimeType: 'audio/wav');
   }
 
   static Future<void> generateAudioFromBlocks({
@@ -150,7 +248,7 @@ class TtsService {
         final rawMimeType = (part['inlineData']['mimeType'] ?? 'audio/pcm').toString();
         final base64Data = part['inlineData']['data'] as String;
         final audioBytes = base64Decode(base64Data);
-        final normalized = _normalizeAudio(audioBytes, rawMimeType);
+        final normalized = normalizeAudio(audioBytes, rawMimeType);
 
         onLog?.call(
           '🔊 [TTS 音訊] RawMime: $rawMimeType (${audioBytes.length}B) -> Out: ${normalized.mimeType} (${normalized.bytes.length}B)',
