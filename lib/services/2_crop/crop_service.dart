@@ -1,6 +1,5 @@
 import 'dart:typed_data';
 import 'dart:convert';
-import 'dart:io';
 import 'dart:isolate';
 import 'dart:async';
 import 'package:image/image.dart' as img;
@@ -171,7 +170,6 @@ Respond ONLY with JSON using coordinate ranges 0 to 1000.
     final text = p2Response.data['candidates'][0]['content']['parts'][0]['text'] as String;
     final layoutJson = jsonDecode(text);
     final clusters = layoutJson['text_clusters'] as List<dynamic>? ?? [];
-    final direction = layoutJson['layout_analysis']?['detected_language_layout'] ?? 'unknown';
 
     clusters.sort((a, b) {
       int seqA = (a['cluster_sequence'] as num?)?.toInt() ?? 999;

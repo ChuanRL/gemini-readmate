@@ -98,10 +98,7 @@ jobs:
           # Add permissions safely
           required_permissions = [
               "android.permission.CAMERA",
-              "android.permission.INTERNET",
-              "android.permission.WRITE_EXTERNAL_STORAGE",
-              "android.permission.READ_EXTERNAL_STORAGE",
-              "android.permission.MANAGE_EXTERNAL_STORAGE"
+              "android.permission.INTERNET"
           ]
           
           existing_permissions = []

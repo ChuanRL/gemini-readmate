@@ -1,6 +1,5 @@
 import 'dart:io';
 import 'dart:async';
-import 'dart:convert';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:camera/camera.dart';
@@ -8,16 +7,11 @@ import 'package:audioplayers/audioplayers.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 import '../../services/gemini_service.dart';
+import '../../services/prompt_generator.dart';
 import '../../services/storage_service.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:gemini_readmate/l10n/generated/app_localizations.dart';
 import 'settings_screen.dart';
-
-import '../../services/model_selector_service.dart';
-import '../../services/1_rotation/rotation_service.dart';
-import '../../services/2_crop/crop_service.dart';
-import '../../services/3_ocr/ocr_service.dart';
-import '../../services/4_tts/tts_service.dart';
 
 /// 核心畫面：相機掃描 → Gemini API 朗讀
 /// UI 狀態機：掃描中 → 朗讀中 → 已暫停 → 下一頁
@@ -32,14 +26,14 @@ enum ReaderState { scanning, reading, paused }
 
 class _AudioChunk {
   final String text;
-  final bool isTitle;
+  final bool isTitle = false;
   final bool isEndOfBlock;
   String? audioFilePath;
   bool isFetching = false;
   bool isReady = false;
   bool isError = false;
   
-  _AudioChunk(this.text, {this.isTitle = false, this.isEndOfBlock = false});
+  _AudioChunk(this.text, {this.isEndOfBlock = false});
 }
 
 class _CameraReaderScreenState extends State<CameraReaderScreen> {
@@ -51,7 +45,7 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
   bool _isConnecting = false;
 
   // 播放佇列與狀態
-  List<_AudioChunk> _chunks = [];
+  final List<_AudioChunk> _chunks = [];
   int _currentPlayingIndex = -1;
   int? _prefetchSessionId;
   bool _prefetchPending = false;
@@ -59,6 +53,7 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
   bool _isChunkPlaying = false;
   bool _isChunkPaused = false;
   bool _isStartingPlayback = false;
+  bool _isQuotaDialogShown = false;
   int _pageSessionId = 0;
   StreamSubscription<void>? _playerCompleteSubscription;
   StreamSubscription<String>? _playerLogSubscription;
@@ -89,10 +84,10 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
   // --- 流水線 TTS 狀態機變數 ---
   final List<int> _chunkSizes = [10, 30, 90];
   int _currentSizeIdx = 0;
-  List<String> _pendingSentences = [];
+  final List<String> _pendingSentences = [];
   
   // 滑動視窗 (Sliding Window) 控速防護
-  List<DateTime> _ttsRequestTimes = [];
+  final List<DateTime> _ttsRequestTimes = [];
 
   @override
   void initState() {
@@ -158,15 +153,7 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
   }
 
   Future<void> _requestPermissions() async {
-    final status = await Permission.manageExternalStorage.status;
-    if (!status.isGranted) {
-      _addDebugLog('⚠️ 請求所有檔案存取權限 (用於除錯儲存圖檔)...');
-      await Permission.manageExternalStorage.request();
-    }
-    await [
-      Permission.storage,
-      Permission.camera,
-    ].request();
+    await Permission.camera.request();
     _addDebugLog('✅ 權限請求完成');
   }
 
@@ -216,6 +203,7 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
               _isChunkPlaying = false;
               _isChunkPaused = false;
               _isStartingPlayback = false;
+              _isQuotaDialogShown = false;
               _prefetchSessionId = null;
               _prefetchPending = false;
               _audioPlayer.stop();
@@ -243,30 +231,6 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
         ],
       ),
     );
-  }
-
-  /// 產生 WAV 標頭以供播放器讀取 Raw PCM
-  Uint8List _addWavHeader(Uint8List pcmData, int sampleRate, int channels) {
-    int byteRate = sampleRate * channels * 2;
-    var header = ByteData(44);
-    header.setUint32(0, 0x52494646, Endian.big); // "RIFF"
-    header.setUint32(4, 36 + pcmData.length, Endian.little);
-    header.setUint32(8, 0x57415645, Endian.big); // "WAVE"
-    header.setUint32(12, 0x666D7420, Endian.big); // "fmt "
-    header.setUint32(16, 16, Endian.little); // chunk size
-    header.setUint16(20, 1, Endian.little); // audio format (PCM)
-    header.setUint16(22, channels, Endian.little);
-    header.setUint32(24, sampleRate, Endian.little);
-    header.setUint32(28, byteRate, Endian.little);
-    header.setUint16(32, channels * 2, Endian.little); // block align
-    header.setUint16(34, 16, Endian.little); // bits per sample
-    header.setUint32(36, 0x64617461, Endian.big); // "data"
-    header.setUint32(40, pcmData.length, Endian.little);
-
-    var wavBytes = Uint8List(44 + pcmData.length);
-    wavBytes.setRange(0, 44, header.buffer.asUint8List());
-    wavBytes.setRange(44, wavBytes.length, pcmData);
-    return wavBytes;
   }
 
   DateTime? _scanStartTime;
@@ -387,6 +351,7 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
       _isChunkPlaying = false;
       _isChunkPaused = false;
       _isStartingPlayback = false;
+      _isQuotaDialogShown = false;
       _prefetchSessionId = null;
       _prefetchPending = false;
       _currentPlayingIndex = -1;
@@ -414,7 +379,7 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
       _isCapturing = false;
     }
 
-    if (!mounted || image == null || createdSessionId == null || createdSessionId != _pageSessionId) return;
+    if (!mounted || createdSessionId != _pageSessionId) return;
     final int sessionId = createdSessionId;
 
     try {
@@ -494,7 +459,10 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
 
       if (isQuotaExceeded) {
         _addDebugLog('❌ Quota Exceeded across all keys');
-        _showErrorDialog(AppLocalizations.of(context)!.settings_quota_exceeded);
+        if (!_isQuotaDialogShown) {
+          _isQuotaDialogShown = true;
+          _showErrorDialog(AppLocalizations.of(context)!.settings_quota_exceeded);
+        }
         setState(() => _isConnecting = false);
         return;
       }
@@ -587,10 +555,10 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
           : (_pendingSentences.length < targetSize ? _pendingSentences.length : targetSize);
 
       // 首段維持 350 字以確保最快開始朗讀（若整頁已結尾且 <= 450 字則單次完成）
-      // 第 2 段起上限放寬至 1000 字，將同頁後段合併成單一請求以節省 TTS RPD
+      // 第 2 段起上限暫收斂至 600 字，降低 120s timeout、輸出截斷與低階機 OOM 風險
       final int maxChars = _chunks.isEmpty
           ? ((isLast && totalPendingChars <= 450) ? 450 : 350)
-          : 1000;
+          : 600;
       
       int charCount = 0;
       int actualTakeCount = 0;
@@ -620,13 +588,20 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
 
   /// 背景預載接下來的句子 (邊播邊預載：最多只超前下載目前播放段 + 1，以節省 TTS RPD)
   Future<void> _prefetchNextChunks() async {
+    if (!mounted) return;
     final int sessionId = _pageSessionId;
-    if (!mounted || _state != ReaderState.reading) return;
+    if (_state != ReaderState.reading) return;
     if (_prefetchSessionId == sessionId) {
       // 同頁已有預載任務執行中（可能處於冷卻等待），標記待補跑以避免遺漏下一段
       _prefetchPending = true;
       return;
     }
+    final savedPrompt = StorageService.getPrompt();
+    final userPrompt = savedPrompt.isNotEmpty
+        ? savedPrompt
+        : DynamicPromptService.getDefaultPrompt(Localizations.localeOf(context));
+    final quotaExceededMsg = AppLocalizations.of(context)!.settings_quota_exceeded;
+
     _prefetchSessionId = sessionId;
     _prefetchPending = false;
 
@@ -691,9 +666,6 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
             // 呼叫語音 TTS 背景服務 (No await)
             () async {
               try {
-                final savedPrompt = StorageService.getPrompt();
-                final defaultPrompt = AppLocalizations.of(context)!.settings_prompt_example;
-                final userPrompt = savedPrompt.isNotEmpty ? savedPrompt : defaultPrompt;
                 await GeminiService.generateAudioFromBlocks(
                   blocks: [
                     {
@@ -710,18 +682,11 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
                   onAudioReceived: (Uint8List audioBytes, String mimeType) async {
                     if (!mounted || sessionId != _pageSessionId) return;
                     final tempDir = await getTemporaryDirectory();
-                    File file;
-                    if (mimeType.contains('pcm') || mimeType.contains('L16') || mimeType.contains('l16')) {
-                      final wavData = _addWavHeader(audioBytes, 24000, 1);
-                      file = File('${tempDir.path}/p${sessionId}_chunk_$i.wav');
-                      await file.writeAsBytes(wavData, flush: true);
-                    } else {
-                      String ext = '.mp3';
-                      if (mimeType.contains('wav')) ext = '.wav';
-                      if (mimeType.contains('ogg')) ext = '.ogg';
-                      file = File('${tempDir.path}/p${sessionId}_chunk_$i$ext');
-                      await file.writeAsBytes(audioBytes, flush: true);
-                    }
+                    String ext = '.mp3';
+                    if (mimeType.contains('wav')) ext = '.wav';
+                    if (mimeType.contains('ogg')) ext = '.ogg';
+                    final file = File('${tempDir.path}/p${sessionId}_chunk_$i$ext');
+                    await file.writeAsBytes(audioBytes, flush: true);
                     
                     if (!mounted || sessionId != _pageSessionId) return;
                     chunk.audioFilePath = file.path;
@@ -743,6 +708,26 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
                 chunk.isError = true;
                 chunk.isFetching = false;
                 _addDebugLog('❌ Chunk ${i + 1} 下載失敗: $e');
+
+                if (e.toString().contains('QUOTA_EXCEEDED')) {
+                  if (!_isQuotaDialogShown) {
+                    _isQuotaDialogShown = true;
+                    _pageSessionId++;
+                    _prefetchSessionId = null;
+                    _prefetchPending = false;
+                    _isChunkPlaying = false;
+                    _isChunkPaused = false;
+                    _isStartingPlayback = false;
+                    await _audioPlayer.stop();
+                    GeminiService.cancelRequest();
+                    if (mounted) {
+                      setState(() => _state = ReaderState.paused);
+                      _showErrorDialog(quotaExceededMsg);
+                    }
+                  }
+                  return;
+                }
+
                 if (_state == ReaderState.reading &&
                     !_isStartingPlayback &&
                     !_isChunkPlaying &&
@@ -892,6 +877,7 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
     _isChunkPlaying = false;
     _isChunkPaused = false;
     _isStartingPlayback = false;
+    _isQuotaDialogShown = false;
     _prefetchSessionId = null;
     _prefetchPending = false;
     final oldChunks = List<_AudioChunk>.from(_chunks);
@@ -1064,6 +1050,7 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
               opacity: 0.3,
               child: GestureDetector(
                 onLongPress: () async {
+                  final navigator = Navigator.of(context);
                   if (_controller?.value.isStreamingImages ?? false) {
                     try {
                       await _controller?.stopImageStream();
@@ -1073,8 +1060,7 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
                   await _controller?.pausePreview();
                   
                   if (mounted) {
-                    await Navigator.push(
-                      context,
+                    await navigator.push(
                       MaterialPageRoute(builder: (_) => const SettingsScreen()),
                     );
                   }

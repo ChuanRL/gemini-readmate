@@ -71,7 +71,9 @@ class GeminiApiClient {
               final modelMatch = RegExp(r'/models/([^:]+):').firstMatch(options.path);
               final modelLabel = modelMatch?.group(1) ?? 'Unknown';
               onLog('🔎 [SYS_CONFIG] Model: $modelLabel | Thinking: $thinkingLevel | Modalities: $modalities | Schema: ${hasSchema ? "Yes" : "None"}');
-            } catch (e) {}
+            } catch (_) {
+              // 忽略日誌攔截器解析例外，避免影響 API 呼叫
+            }
           }
           return handler.next(options);
         },
@@ -85,7 +87,9 @@ class GeminiApiClient {
                 final thoughtsStr = thoughts != null ? ', Thoughts: $thoughts' : '';
                 onLog('✅ [META_USAGE] HTTP 200 | InTokens: ${usage["promptTokenCount"]}, OutTokens: ${usage["candidatesTokenCount"]}$thoughtsStr');
               }
-            } catch (e) {}
+            } catch (_) {
+              // 忽略日誌攔截器解析例外，避免影響 API 呼叫
+            }
           }
           return handler.next(response);
         },

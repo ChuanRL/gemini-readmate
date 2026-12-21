@@ -45,6 +45,16 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     }
   }
 
+  @override
+  void dispose() {
+    _promptController.dispose();
+    _urlController.dispose();
+    for (final c in _apiKeyControllers) {
+      c.dispose();
+    }
+    super.dispose();
+  }
+
   void _saveSettings() async {
     await StorageService.savePrompt(_promptController.text);
     await StorageService.saveBaseUrl(_urlController.text);

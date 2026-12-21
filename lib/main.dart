@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:gemini_readmate/l10n/generated/app_localizations.dart';
-import 'package:flutter_localizations/flutter_localizations.dart';
 import 'ui/screens/api_key_screen.dart';
 import 'ui/screens/camera_reader_screen.dart';
 import 'services/storage_service.dart';
@@ -50,7 +49,7 @@ class GeminiReadMateApp extends StatelessWidget {
                       child: Container(
                         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                         decoration: BoxDecoration(
-                          color: Colors.brown.withOpacity(0.85),
+                          color: Colors.brown.withValues(alpha: 0.85),
                           borderRadius: BorderRadius.circular(12),
                         ),
                         child: Text(

@@ -16,6 +16,12 @@ class _ApiKeyScreenState extends State<ApiKeyScreen> {
   final _keyController = TextEditingController();
   bool _isObscured = true;
 
+  @override
+  void dispose() {
+    _keyController.dispose();
+    super.dispose();
+  }
+
   void _saveAndContinue() async {
     final key = _keyController.text.trim();
     if (key.isEmpty) {
