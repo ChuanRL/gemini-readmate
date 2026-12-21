@@ -1,5 +1,3 @@
-import 'dart:math';
-
 class ModelSelectorService {
   static const List<String> _visionBlacklist = [
     'tts', 'image', 'transcribe', 'audio', 'customtools', 'omni', 'embed', 
@@ -7,26 +5,21 @@ class ModelSelectorService {
     'pro', 'antigravity', 'computer'
   ];
 
-  static double _extractVersion(String modelName) {
-    final regExp = RegExp(r'gemini-(\d+(?:\.\d+)?)');
-    final match = regExp.firstMatch(modelName.toLowerCase());
-    if (match != null) {
-      return double.tryParse(match.group(1) ?? '0.0') ?? 0.0;
-    }
-    return 0.0;
-  }
-
   /// 僅供模型篩選與評分計算使用的虛擬別名對照（不更動 Log 顯示與實際 API 呼叫名稱）：
-  /// - models/gemini-helium    → 視為 gemini-4.0.5-flash (4.0.5)
-  /// - models/gemini-4-hydrogen → 視為 gemini-4.0.0-flash (4.0.0)
-  /// 註：models/gemini-4-helium 與 gemini-helium 共用後端與配額，依需求不列入對照、自然排除。
+  /// - `gemini-helium` / `gemini-helium-*` → 替換前綴為 `gemini-4.0.5-flash`（保留後綴）
+  /// - `gemini-4-hydrogen` / `gemini-4-hydrogen-*` → 替換前綴為 `gemini-4.0.0-flash`（保留後綴）
+  /// 註：`gemini-4-helium` / `gemini-4-helium-*` 與 `gemini-helium` 共用後端與配額，明確維持排除。
   static String _toVirtualName(String lowerName) {
-    final bare = lowerName.replaceFirst('models/', '');
-    if (bare == 'gemini-helium') {
-      return 'gemini-4.0.5-flash';
+    final trimmed = lowerName.trim();
+    final bare = trimmed.startsWith('models/') ? trimmed.substring('models/'.length) : trimmed;
+    if (bare == 'gemini-4-helium' || bare.startsWith('gemini-4-helium-')) {
+      return bare;
     }
-    if (bare == 'gemini-4-hydrogen') {
-      return 'gemini-4.0.0-flash';
+    if (bare == 'gemini-helium' || bare.startsWith('gemini-helium-')) {
+      return 'gemini-4.0.5-flash${bare.substring('gemini-helium'.length)}';
+    }
+    if (bare == 'gemini-4-hydrogen' || bare.startsWith('gemini-4-hydrogen-')) {
+      return 'gemini-4.0.0-flash${bare.substring('gemini-4-hydrogen'.length)}';
     }
     return bare;
   }
@@ -49,6 +42,29 @@ class ModelSelectorService {
     return v.major * 10000 + v.minor * 100 + v.patch;
   }
 
+  /// 單一事實來源：解析模型名稱對應的三段式 SemVer 整數鍵（major * 10000 + minor * 100 + patch）。
+  /// - `gemini-helium` / `gemini-helium-*` → 40005
+  /// - `gemini-4-hydrogen` / `gemini-4-hydrogen-*` → 40000
+  /// - `gemini-4-helium` / `gemini-4-helium-*` 與無版號模型 → null
+  static int? resolveSemVerKey(String modelName) {
+    final lower = modelName.toLowerCase().trim();
+    final bare = lower.startsWith('models/') ? lower.substring('models/'.length) : lower;
+    if (bare == 'gemini-4-helium' || bare.startsWith('gemini-4-helium-')) {
+      return null;
+    }
+    final virtualName = _toVirtualName(bare);
+    final v = _extractSemVer(virtualName);
+    if (v.major == 0 && v.minor == 0 && v.patch == 0) {
+      return null;
+    }
+    return _semVerKey(v);
+  }
+
+  /// 淘汰 1.x 與 2.0（含無小版號的 gemini-2-*），保留 2.5、10+ 與無版號別名
+  static bool _isDeprecatedVersion(({int major, int minor, int patch}) v) {
+    return v.major == 1 || (v.major == 2 && v.minor == 0);
+  }
+
   static bool _isVisionModel(Map<String, dynamic> modelJson, int validKeyCount) {
     final String name = _toVirtualName((modelJson['name'] ?? '').toString().toLowerCase());
     final List methods = modelJson['supportedGenerationMethods'] ?? [];
@@ -59,9 +75,8 @@ class ModelSelectorService {
       if (name.contains(badWord)) return false;
     }
 
-    // 根據 2026 年最新配額，gemini-1 與 gemini-2 (2.0) 的免費額度已被清零 (0/0/0)
-    // 但 gemini-2.5 仍有配額，因此我們精準剔除 1.x 與 2.0
-    if (name.contains('gemini-1') || name.contains('gemini-2.0') || name.contains('gemini-2-')) {
+    // 根據 2026 年最新配額，gemini-1.x 與 gemini-2.0 的免費額度已被清零，改以 SemVer 精準剔除以免誤殺 gemini-10
+    if (_isDeprecatedVersion(_extractSemVer(name))) {
       return false;
     }
 
@@ -105,19 +120,20 @@ class ModelSelectorService {
     final v = _extractSemVer(name);
     final int vKey = _semVerKey(v);
     
-    double score = v.major * 1000000.0;
+    double score = v.major * 10000000.0 + v.minor * 10000.0 + v.patch * 10.0;
     
-    if (name.contains('lite')) score += 500000.0;
-    else if (_isFlashNonLite(name)) score += 300000.0;
-    
-    score += v.minor * 1000.0 + v.patch * 100.0;
+    if (name.contains('lite')) {
+      score += 5000000.0;
+    } else if (_isFlashNonLite(name)) {
+      score += 3000000.0;
+    }
     
     if (name.contains('preview') || name.contains('experimental')) {
-      score -= 300.0;
+      score -= 1.0;
     }
 
     if (topTwoFlashVersions.contains(vKey) && !name.contains('lite')) {
-      score -= 5000000.0;
+      score -= 1000000000.0;
     }
 
     return score;
@@ -129,18 +145,16 @@ class ModelSelectorService {
     
     final v = _extractSemVer(name);
     
-    double score = v.major * 1000000.0;
+    double score = v.major * 10000000.0 + v.minor * 10000.0 + v.patch * 10.0;
     
     if (_isFlashNonLite(name)) {
-      score += 500000.0;
+      score += 5000000.0;
     } else if (name.contains('lite')) {
-      score += 100000.0; // lite penalty for layout
+      score += 1000000.0; // lite penalty for layout
     }
-    
-    score += v.minor * 1000.0 + v.patch * 100.0;
 
     if (name.contains('preview') || name.contains('experimental')) {
-      score -= 300.0;
+      score -= 1.0;
     }
     
     return score;
@@ -186,18 +200,25 @@ class ModelSelectorService {
     Map<String, double> scoredModels = {};
     for (var m in models) {
       if (m is! Map<String, dynamic>) continue;
+      final List methods = m['supportedGenerationMethods'] ?? [];
+      if (!methods.contains('generateContent')) continue;
+
       final String name = (m['name'] ?? '').toString().toLowerCase();
       
-      // 純淨過濾：必須包含 tts
+      // 純淨過濾：必須包含 tts，排除 pro
       if (!name.contains('tts')) continue;
-      if (name.contains('pro')) continue; // 排除 PRO 模型
-      if (name.contains('gemini-1') || name.contains('gemini-2.0') || name.contains('gemini-2-')) continue; // 排除已死亡的免費額度模型
+      if (name.contains('pro')) continue;
 
       final modelName = name.replaceFirst('models/', '');
-      double score = _extractVersion(modelName);
+      final v = _extractSemVer(modelName);
+      if (_isDeprecatedVersion(v)) continue;
 
+      final int? vKey = resolveSemVerKey(modelName);
+      if (vKey == null) continue;
+
+      double score = vKey * 10.0;
       if (name.contains('preview') || name.contains('experimental')) {
-        score -= 0.01;
+        score -= 1.0;
       }
       scoredModels[modelName] = score;
     }

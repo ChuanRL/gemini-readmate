@@ -375,24 +375,9 @@ class GeminiApiClient {
 
         final url = '$baseUrl/models/$modelName:generateContent';
         
-        // Handle Gemini 3.7+ breaking changes (remove parameters) using 3-part SemVer
-        // gemini-helium → (4, 0, 5), gemini-4-hydrogen → (4, 0, 0)
+        // Handle Gemini 3.7+ breaking changes (remove parameters) using ModelSelectorService's 3-part SemVer
         Map<String, dynamic> requestData = data;
-        final lowerModelName = modelName.toLowerCase();
-        int? semVerKey;
-        if (lowerModelName == 'gemini-helium') {
-          semVerKey = 4 * 10000 + 0 * 100 + 5; // 4.0.5
-        } else if (lowerModelName == 'gemini-4-hydrogen') {
-          semVerKey = 4 * 10000 + 0 * 100 + 0; // 4.0.0
-        } else {
-          final match = RegExp(r'gemini-(\d+)(?:\.(\d+))?(?:\.(\d+))?').firstMatch(lowerModelName);
-          if (match != null) {
-            final major = int.tryParse(match.group(1) ?? '0') ?? 0;
-            final minor = int.tryParse(match.group(2) ?? '0') ?? 0;
-            final patch = int.tryParse(match.group(3) ?? '0') ?? 0;
-            semVerKey = major * 10000 + minor * 100 + patch;
-          }
-        }
+        final int? semVerKey = ModelSelectorService.resolveSemVerKey(modelName);
 
         if (semVerKey != null && semVerKey >= 30700) {
           requestData = Map<String, dynamic>.from(data);
