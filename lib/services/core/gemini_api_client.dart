@@ -81,16 +81,41 @@ class GeminiApiClient {
   static Future<List<dynamic>> _fetchModelsList({void Function(String)? onLog}) async {
     final keys = await StorageService.getValidApiKeys();
     if (keys.isEmpty) throw Exception('API Key is missing');
-    final apiKey = keys.first;
-    
-    try {
-      final dio = createDio(onLog: onLog);
-      final baseUrl = getBaseUrl();
-      final resp = await dio.get('$baseUrl/models', queryParameters: {'key': apiKey});
-      return (resp.data['models'] as List<dynamic>?) ?? [];
-    } catch (e) {
-      throw Exception('Failed to fetch models: $e');
+
+    final dio = createDio(onLog: onLog);
+    final baseUrl = getBaseUrl();
+    Object? lastError;
+
+    for (int i = 0; i < keys.length; i++) {
+      final apiKey = keys[i];
+      try {
+        final List<dynamic> allModels = [];
+        String? pageToken;
+
+        do {
+          final queryParams = <String, dynamic>{'pageSize': 1000};
+          if (pageToken != null && pageToken.isNotEmpty) {
+            queryParams['pageToken'] = pageToken;
+          }
+          final resp = await dio.get(
+            '$baseUrl/models',
+            queryParameters: queryParams,
+            options: Options(headers: {'x-goog-api-key': apiKey}),
+          );
+          final data = resp.data as Map<String, dynamic>;
+          final batch = (data['models'] as List<dynamic>?) ?? [];
+          allModels.addAll(batch);
+          pageToken = data['nextPageToken'] as String?;
+        } while (pageToken != null && pageToken.isNotEmpty);
+
+        return allModels;
+      } catch (e) {
+        lastError = e;
+        onLog?.call('⚠️ API Key ${i + 1} 取得模型清單失敗，嘗試下一把 Key...');
+      }
     }
+
+    throw Exception('Failed to fetch models: $lastError');
   }
 
   static Future<List<String>> discoverSpeedModel({void Function(String)? onLog}) async {
@@ -258,17 +283,26 @@ class GeminiApiClient {
 
         final url = Uri.parse('$baseUrl/models/$modelName:generateContent?key=$apiKey');
         
-        // Handle Gemini 3.7+ breaking changes (remove parameters)
+        // Handle Gemini 3.7+ breaking changes (remove parameters) using 3-part SemVer
+        // gemini-helium → (4, 0, 5), gemini-4-hydrogen → (4, 0, 0)
         Map<String, dynamic> requestData = data;
-        double? version;
-        final match = RegExp(r'gemini-(\d+\.\d+)').firstMatch(modelName);
-        if (match != null) {
-          version = double.tryParse(match.group(1)!);
-        } else if (modelName.contains('gemini-4')) {
-          version = 4.0;
+        final lowerModelName = modelName.toLowerCase();
+        int? semVerKey;
+        if (lowerModelName == 'gemini-helium') {
+          semVerKey = 4 * 10000 + 0 * 100 + 5; // 4.0.5
+        } else if (lowerModelName == 'gemini-4-hydrogen') {
+          semVerKey = 4 * 10000 + 0 * 100 + 0; // 4.0.0
+        } else {
+          final match = RegExp(r'gemini-(\d+)(?:\.(\d+))?(?:\.(\d+))?').firstMatch(lowerModelName);
+          if (match != null) {
+            final major = int.tryParse(match.group(1) ?? '0') ?? 0;
+            final minor = int.tryParse(match.group(2) ?? '0') ?? 0;
+            final patch = int.tryParse(match.group(3) ?? '0') ?? 0;
+            semVerKey = major * 10000 + minor * 100 + patch;
+          }
         }
 
-        if (version != null && version >= 3.7) {
+        if (semVerKey != null && semVerKey >= 30700) {
           requestData = Map<String, dynamic>.from(data);
           final oldConfig = data.containsKey('generationConfig')
               ? Map<String, dynamic>.from(data['generationConfig'])
@@ -288,7 +322,7 @@ class GeminiApiClient {
           if (oldConfig.containsKey('speechConfig')) {
             cleanConfig['speechConfig'] = oldConfig['speechConfig'];
           }
-          // Gemini 3.7+ / 4.0 思考型視覺模型預設深度思考過久，鎖定 LOW 避免 2 分鐘超時（4-hydrogen 禁用 MINIMAL）
+          // Gemini 3.7+ / 4.0+ 思考型視覺模型預設深度思考過久，鎖定 LOW 避免 2 分鐘超時
           if (!isTts) {
             cleanConfig['thinkingConfig'] = {'thinkingLevel': 'LOW'};
           }
@@ -296,7 +330,7 @@ class GeminiApiClient {
           if (cleanConfig.isNotEmpty) {
             requestData['generationConfig'] = cleanConfig;
           }
-        } else if (!isTts && version != null && version >= 3.6) {
+        } else if (!isTts && semVerKey != null && semVerKey >= 30600) {
           requestData = Map<String, dynamic>.from(data);
           final updatedConfig = data.containsKey('generationConfig')
               ? Map<String, dynamic>.from(data['generationConfig'])

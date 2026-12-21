@@ -16,8 +16,41 @@ class ModelSelectorService {
     return 0.0;
   }
 
+  /// 僅供模型篩選與評分計算使用的虛擬別名對照（不更動 Log 顯示與實際 API 呼叫名稱）：
+  /// - models/gemini-helium    → 視為 gemini-4.0.5-flash (4.0.5)
+  /// - models/gemini-4-hydrogen → 視為 gemini-4.0.0-flash (4.0.0)
+  /// 註：models/gemini-4-helium 與 gemini-helium 共用後端與配額，依需求不列入對照、自然排除。
+  static String _toVirtualName(String lowerName) {
+    final bare = lowerName.replaceFirst('models/', '');
+    if (bare == 'gemini-helium') {
+      return 'gemini-4.0.5-flash';
+    }
+    if (bare == 'gemini-4-hydrogen') {
+      return 'gemini-4.0.0-flash';
+    }
+    return bare;
+  }
+
+  /// 三段式版號解析，避免 4.0.5 / 4.05 / 4.1 / 4.5 混淆
+  static ({int major, int minor, int patch}) _extractSemVer(String modelName) {
+    final regExp = RegExp(r'gemini-(\d+)(?:\.(\d+))?(?:\.(\d+))?');
+    final match = regExp.firstMatch(modelName.toLowerCase());
+    if (match != null) {
+      return (
+        major: int.tryParse(match.group(1) ?? '0') ?? 0,
+        minor: int.tryParse(match.group(2) ?? '0') ?? 0,
+        patch: int.tryParse(match.group(3) ?? '0') ?? 0,
+      );
+    }
+    return (major: 0, minor: 0, patch: 0);
+  }
+
+  static int _semVerKey(({int major, int minor, int patch}) v) {
+    return v.major * 10000 + v.minor * 100 + v.patch;
+  }
+
   static bool _isVisionModel(Map<String, dynamic> modelJson, int validKeyCount) {
-    final String name = (modelJson['name'] ?? '').toString().toLowerCase();
+    final String name = _toVirtualName((modelJson['name'] ?? '').toString().toLowerCase());
     final List methods = modelJson['supportedGenerationMethods'] ?? [];
 
     if (!methods.contains('generateContent')) return false;
@@ -32,34 +65,33 @@ class ModelSelectorService {
       return false;
     }
 
-    // 視覺模型只收錄含 flash（含 flash-lite）的模型，以及視同 Gemini 4 Flash 的 gemini-4-hydrogen
-    // 藉此排除不含 flash 的 gemini-4-argon/carbon/neon 等未開放或高成本模型
-    if (!name.contains('flash') && !name.contains('gemini-4-hydrogen')) {
+    // 視覺模型只收錄含 flash（含 flash-lite）的模型
+    // （gemini-helium 已於 _toVirtualName 視為 gemini-4.0.5-flash，gemini-4-hydrogen 視為 gemini-4.0.0-flash）
+    if (!name.contains('flash')) {
       return false;
     }
     
     return true;
   }
 
-  /// 判斷是否為標準 Flash 層級模型（將 Gemini 4 Hydrogen 視同 Gemini 4 Flash，排除 Lite）
-  static bool _isFlashNonLite(String lowerName) {
-    final isFlashTier = lowerName.contains('flash') || lowerName.contains('gemini-4-hydrogen');
-    return isFlashTier && !lowerName.contains('lite');
+  /// 判斷是否為標準 Flash 層級模型（排除 Lite）
+  static bool _isFlashNonLite(String virtualLowerName) {
+    return virtualLowerName.contains('flash') && !virtualLowerName.contains('lite');
   }
 
-  /// 取出最新兩代 flash 版本號 (排除 lite)
-  static List<double> _getTopTwoFlashVersions(List<dynamic> models, int validKeyCount) {
-    Set<double> flashVersions = {};
+  /// 取出最新兩代 flash 版本號 (排除 lite)，以三段式整數鍵比較
+  static List<int> _getTopTwoFlashVersions(List<dynamic> models, int validKeyCount) {
+    Set<int> flashVersions = {};
     for (var m in models) {
       if (m is! Map<String, dynamic>) continue;
       if (_isVisionModel(m, validKeyCount)) {
-        String name = (m['name'] ?? '').toString().toLowerCase();
+        String name = _toVirtualName((m['name'] ?? '').toString().toLowerCase());
         if (_isFlashNonLite(name)) {
-          flashVersions.add(_extractVersion(name));
+          flashVersions.add(_semVerKey(_extractSemVer(name)));
         }
       }
     }
-    List<double> sorted = flashVersions.toList()..sort((a, b) => b.compareTo(a));
+    List<int> sorted = flashVersions.toList()..sort((a, b) => b.compareTo(a));
     if (sorted.length > 2) {
       return sorted.sublist(0, 2);
     }
@@ -67,25 +99,24 @@ class ModelSelectorService {
   }
 
   /// 第一階段與第三階段：要求速度 (偏好 flash-lite)
-  static double _calculateSpeedScore(Map<String, dynamic> modelJson, List<double> topTwoFlashVersions) {
-    final String name = (modelJson['name'] ?? '').toString().toLowerCase();
+  static double _calculateSpeedScore(Map<String, dynamic> modelJson, List<int> topTwoFlashVersions) {
+    final String name = _toVirtualName((modelJson['name'] ?? '').toString().toLowerCase());
     
-    double version = _extractVersion(name);
-    double majorVersion = version.floorToDouble();
-    double minorVersion = (version - majorVersion) * 10.0;
+    final v = _extractSemVer(name);
+    final int vKey = _semVerKey(v);
     
-    double score = majorVersion * 1000000.0; 
+    double score = v.major * 1000000.0;
     
     if (name.contains('lite')) score += 500000.0;
     else if (_isFlashNonLite(name)) score += 300000.0;
     
-    score += minorVersion * 1000.0;
+    score += v.minor * 1000.0 + v.patch * 100.0;
     
     if (name.contains('preview') || name.contains('experimental')) {
       score -= 300.0;
     }
 
-    if (topTwoFlashVersions.contains(version) && !name.contains('lite')) {
+    if (topTwoFlashVersions.contains(vKey) && !name.contains('lite')) {
       score -= 5000000.0;
     }
 
@@ -93,14 +124,12 @@ class ModelSelectorService {
   }
 
   /// 第二階段：要求高品質空間理解 (偏好 flash 以上)
-  static double _calculateLayoutScore(Map<String, dynamic> modelJson, List<double> topTwoFlashVersions) {
-    final String name = (modelJson['name'] ?? '').toString().toLowerCase();
+  static double _calculateLayoutScore(Map<String, dynamic> modelJson, List<int> topTwoFlashVersions) {
+    final String name = _toVirtualName((modelJson['name'] ?? '').toString().toLowerCase());
     
-    double version = _extractVersion(name);
-    double majorVersion = version.floorToDouble();
-    double minorVersion = (version - majorVersion) * 10.0;
+    final v = _extractSemVer(name);
     
-    double score = majorVersion * 1000000.0;
+    double score = v.major * 1000000.0;
     
     if (_isFlashNonLite(name)) {
       score += 500000.0;
@@ -108,7 +137,7 @@ class ModelSelectorService {
       score += 100000.0; // lite penalty for layout
     }
     
-    score += minorVersion * 1000.0;
+    score += v.minor * 1000.0 + v.patch * 100.0;
 
     if (name.contains('preview') || name.contains('experimental')) {
       score -= 300.0;
@@ -120,7 +149,7 @@ class ModelSelectorService {
   static List<String> selectSpeedModel(List<dynamic> models, {required int validKeyCount, void Function(String)? onLog}) {
     if (models.isEmpty) throw Exception('No models available');
 
-    List<double> topTwo = _getTopTwoFlashVersions(models, validKeyCount);
+    List<int> topTwo = _getTopTwoFlashVersions(models, validKeyCount);
 
     Map<String, double> scoredModels = {};
     for (var m in models) {
@@ -137,7 +166,7 @@ class ModelSelectorService {
   static List<String> selectLayoutModel(List<dynamic> models, {required int validKeyCount, void Function(String)? onLog}) {
     if (models.isEmpty) throw Exception('No models available');
 
-    List<double> topTwo = _getTopTwoFlashVersions(models, validKeyCount);
+    List<int> topTwo = _getTopTwoFlashVersions(models, validKeyCount);
 
     Map<String, double> scoredModels = {};
     for (var m in models) {
