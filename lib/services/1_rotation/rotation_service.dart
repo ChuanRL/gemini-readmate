@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:async';
+import 'package:dio/dio.dart';
 import 'package:image/image.dart' as img;
 
 import '../core/gemini_api_client.dart';
@@ -103,8 +104,15 @@ class RotationService {
       
       onLog?.call('✅ 解析完成 -> 原圖大小: ${thumbData['w']}x${thumbData['h']}, 最終旋轉 $detectedRotation 度');
     } catch (e) {
-      if (e.toString().contains('這看起來不是圖書或文件喔')) {
-        rethrow; // 將非書本錯誤往上拋，讓 UI 可以顯示警告
+      if (e is DioException &&
+          (CancelToken.isCancel(e) || e.type == DioExceptionType.cancel)) {
+        rethrow;
+      }
+      final errMsg = e.toString();
+      if (errMsg.contains('QUOTA_EXCEEDED') ||
+          errMsg.contains('API_KEYS_EMPTY') ||
+          errMsg.contains('這看起來不是圖書或文件喔')) {
+        rethrow; // 將取消、額度耗盡、缺少金鑰與非書本錯誤往上拋，避免白跑後續階段
       }
       onLog?.call('⚠️ [Phase 1] 測量角度失敗，預設不旋轉: $e');
     }

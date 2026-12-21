@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:dio/dio.dart';
+
 import '../core/gemini_api_client.dart';
 import '../dto/pipeline_dtos.dart';
 
@@ -26,7 +28,7 @@ class OcrService {
     final controller = StreamController<Map<String, dynamic>>();
 
     Future<void> processChunksParallel() async {
-      List<Future<Map<String, dynamic>?>> futures = [];
+      List<Future<({Map<String, dynamic>? payload, bool isQuotaExceeded, bool isCancelled})>> futures = [];
 
       for (int i = 0; i < processedChunks.length; i++) {
         final chunkBase64 = processedChunks[i];
@@ -92,30 +94,66 @@ class OcrService {
               onLog?.call('⚠️ Chunk ${i + 1} 判定為無文字，已略過');
             }
             
-            return {
-              'isBook': true,
-              'blocks': chunkBlocks,
-              'chunkIndex': i,
-              'totalChunks': processedChunks.length
-            };
+            return (
+              payload: <String, dynamic>{
+                'isBook': true,
+                'blocks': chunkBlocks,
+                'chunkIndex': i,
+                'totalChunks': processedChunks.length
+              },
+              isQuotaExceeded: false,
+              isCancelled: false,
+            );
           } catch (e) {
+            if (e is DioException &&
+                (CancelToken.isCancel(e) || e.type == DioExceptionType.cancel)) {
+              onLog?.call('⏹️ Chunk ${i + 1} 已取消');
+              return (payload: null, isQuotaExceeded: false, isCancelled: true);
+            }
+            final isQuota = e.toString().contains('QUOTA_EXCEEDED');
             onLog?.call('❌ Chunk ${i + 1} 解析失敗 ($e)');
-            return null;
+            return (payload: null, isQuotaExceeded: isQuota, isCancelled: false);
           }
         }());
       }
 
       onLog?.call('⚡ 已發起 ${futures.length} 個平行 OCR 請求...');
       final results = await Future.wait(futures);
+
+      if (results.any((r) => r.isCancelled)) {
+        onLog?.call('⏹️ OCR 流程已取消，中止推送結果');
+        if (!controller.isClosed) {
+          await controller.close();
+        }
+        return;
+      }
+
+      int quotaExceededCount = 0;
+      bool hasEmittedBlocks = false;
       
       // 依順序將結果推入 stream
-      for (var result in results) {
-        if (result != null && (result['blocks'] as List).isNotEmpty) {
-          controller.add(result);
+      for (final result in results) {
+        if (result.isQuotaExceeded) quotaExceededCount++;
+        final payload = result.payload;
+        if (payload != null && (payload['blocks'] as List).isNotEmpty) {
+          hasEmittedBlocks = true;
+          if (!controller.isClosed) {
+            controller.add(payload);
+          }
         }
       }
+
+      if (!hasEmittedBlocks && quotaExceededCount > 0) {
+        if (!controller.isClosed) {
+          controller.addError(Exception('QUOTA_EXCEEDED'));
+        }
+      } else if (quotaExceededCount > 0) {
+        onLog?.call('⚠️ 部分區塊因 API 額度耗盡未能解析 ($quotaExceededCount/${results.length})');
+      }
       
-      controller.close();
+      if (!controller.isClosed) {
+        await controller.close();
+      }
     }
     
     processChunksParallel();

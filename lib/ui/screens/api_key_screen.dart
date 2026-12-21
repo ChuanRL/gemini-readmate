@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:gemini_readmate/l10n/generated/app_localizations.dart';
+import '../../services/core/gemini_api_client.dart';
 import '../../services/storage_service.dart';
 import 'camera_reader_screen.dart';
 
@@ -26,6 +27,7 @@ class _ApiKeyScreenState extends State<ApiKeyScreen> {
     final keys = await StorageService.getApiKeys();
     keys[0] = key;
     await StorageService.saveApiKeys(keys);
+    GeminiApiClient.resetKeyCursors(clearModelCache: true);
     if (mounted) {
       Navigator.of(context).pushReplacement(
         MaterialPageRoute(builder: (_) => const CameraReaderScreen()),

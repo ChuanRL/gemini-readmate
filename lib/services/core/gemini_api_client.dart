@@ -7,6 +7,10 @@ import 'rpd_cache_service.dart';
 class GeminiApiClient {
   static const String defaultBaseUrl = 'https://generativelanguage.googleapis.com/v1beta';
 
+  static List<dynamic>? _cachedRawModels;
+  static Future<List<dynamic>>? _inFlightModelsFetch;
+  static int _modelCacheGeneration = 0;
+
   static List<String>? _cachedSpeedModel;
   static List<String>? _cachedLayoutModel;
   static List<String>? _cachedTtsModel;
@@ -14,6 +18,24 @@ class GeminiApiClient {
   
   static int _ocrKeyIndex = 0;
   static int _ttsKeyIndex = 0;
+
+  static void resetKeyCursors({bool clearModelCache = false}) {
+    _ocrKeyIndex = 0;
+    _ttsKeyIndex = 0;
+    if (clearModelCache) {
+      _modelCacheGeneration++;
+      _cachedRawModels = null;
+      _inFlightModelsFetch = null;
+      _cachedSpeedModel = null;
+      _cachedLayoutModel = null;
+      _cachedTtsModel = null;
+    }
+  }
+
+  static bool _isCancelException(Object e) {
+    return e is DioException &&
+        (CancelToken.isCancel(e) || e.type == DioExceptionType.cancel);
+  }
 
   static String getBaseUrl() {
     final custom = StorageService.getBaseUrl();
@@ -78,15 +100,25 @@ class GeminiApiClient {
     return dio;
   }
 
-  static Future<List<dynamic>> _fetchModelsList({void Function(String)? onLog}) async {
+  static Future<List<dynamic>> _fetchModelsList({
+    void Function(String)? onLog,
+    CancelToken? requestCancelToken,
+  }) async {
     final keys = await StorageService.getValidApiKeys();
     if (keys.isEmpty) throw Exception('API Key is missing');
 
     final dio = createDio(onLog: onLog);
     final baseUrl = getBaseUrl();
+    final effectiveCancelToken = requestCancelToken ?? cancelToken;
     Object? lastError;
 
     for (int i = 0; i < keys.length; i++) {
+      if (effectiveCancelToken?.isCancelled ?? false) {
+        throw DioException(
+          requestOptions: RequestOptions(path: '$baseUrl/models'),
+          type: DioExceptionType.cancel,
+        );
+      }
       final apiKey = keys[i];
       try {
         final List<dynamic> allModels = [];
@@ -100,6 +132,7 @@ class GeminiApiClient {
           final resp = await dio.get(
             '$baseUrl/models',
             queryParameters: queryParams,
+            cancelToken: effectiveCancelToken,
             options: Options(headers: {'x-goog-api-key': apiKey}),
           );
           final data = resp.data as Map<String, dynamic>;
@@ -110,6 +143,7 @@ class GeminiApiClient {
 
         return allModels;
       } catch (e) {
+        if (_isCancelException(e)) rethrow;
         lastError = e;
         onLog?.call('⚠️ API Key ${i + 1} 取得模型清單失敗，嘗試下一把 Key...');
       }
@@ -118,33 +152,83 @@ class GeminiApiClient {
     throw Exception('Failed to fetch models: $lastError');
   }
 
+  static Future<List<dynamic>> _getRawModels({
+    void Function(String)? onLog,
+    CancelToken? requestCancelToken,
+  }) async {
+    if (_cachedRawModels != null) return _cachedRawModels!;
+    final inFlight = _inFlightModelsFetch;
+    if (inFlight != null) return inFlight;
+
+    final int generation = _modelCacheGeneration;
+    late final Future<List<dynamic>> fetchFuture;
+    fetchFuture = () async {
+      try {
+        final models = await _fetchModelsList(
+          onLog: onLog,
+          requestCancelToken: requestCancelToken,
+        );
+        if (generation == _modelCacheGeneration) {
+          _cachedRawModels = models;
+        }
+        return models;
+      } finally {
+        if (generation == _modelCacheGeneration &&
+            identical(_inFlightModelsFetch, fetchFuture)) {
+          _inFlightModelsFetch = null;
+        }
+      }
+    }();
+
+    _inFlightModelsFetch = fetchFuture;
+    return fetchFuture;
+  }
+
   static Future<List<String>> discoverSpeedModel({void Function(String)? onLog}) async {
     if (_cachedSpeedModel != null) return _cachedSpeedModel!;
+    final int generation = _modelCacheGeneration;
     final keys = await StorageService.getValidApiKeys();
-    final models = await _fetchModelsList(onLog: onLog);
-    _cachedSpeedModel = ModelSelectorService.selectSpeedModel(models, validKeyCount: keys.length, onLog: onLog);
-    return _cachedSpeedModel!;
+    final models = await _getRawModels(onLog: onLog, requestCancelToken: cancelToken);
+    final selected = ModelSelectorService.selectSpeedModel(models, validKeyCount: keys.length, onLog: onLog);
+    if (generation == _modelCacheGeneration) {
+      _cachedSpeedModel = selected;
+    }
+    return selected;
   }
 
   static Future<List<String>> discoverLayoutModel({void Function(String)? onLog}) async {
     if (_cachedLayoutModel != null) return _cachedLayoutModel!;
+    final int generation = _modelCacheGeneration;
     final keys = await StorageService.getValidApiKeys();
-    final models = await _fetchModelsList(onLog: onLog);
-    _cachedLayoutModel = ModelSelectorService.selectLayoutModel(models, validKeyCount: keys.length, onLog: onLog);
-    return _cachedLayoutModel!;
+    final models = await _getRawModels(onLog: onLog, requestCancelToken: cancelToken);
+    final selected = ModelSelectorService.selectLayoutModel(models, validKeyCount: keys.length, onLog: onLog);
+    if (generation == _modelCacheGeneration) {
+      _cachedLayoutModel = selected;
+    }
+    return selected;
   }
 
   static Future<List<String>> discoverTTSModel({void Function(String)? onLog}) async {
     if (_cachedTtsModel != null) return _cachedTtsModel!;
+    final int generation = _modelCacheGeneration;
     try {
-      final models = await _fetchModelsList(onLog: onLog);
+      final rawModels = await _getRawModels(onLog: onLog, requestCancelToken: cancelToken);
+      final models = List<dynamic>.from(rawModels);
       models.add({"name": "models/gemini-3.1-flash-tts-preview", "supportedGenerationMethods": ["generateContent"]});
       models.add({"name": "models/gemini-2.5-flash-tts", "supportedGenerationMethods": ["generateContent"]});
-      _cachedTtsModel = ModelSelectorService.selectTtsModel(models, onLog: onLog);
+      final selected = ModelSelectorService.selectTtsModel(models, onLog: onLog);
+      if (generation == _modelCacheGeneration) {
+        _cachedTtsModel = selected;
+      }
+      return selected;
     } catch (e) {
-      _cachedTtsModel = ['gemini-3.1-flash-tts-preview', 'gemini-2.5-flash-tts'];
+      if (_isCancelException(e)) rethrow;
+      final fallback = ['gemini-3.1-flash-tts-preview', 'gemini-2.5-flash-tts'];
+      if (generation == _modelCacheGeneration) {
+        _cachedTtsModel = fallback;
+      }
+      return fallback;
     }
-    return _cachedTtsModel!;
   }
 
   static Future<Response> executeVisionTask({
@@ -248,16 +332,24 @@ class GeminiApiClient {
     if (keys.isEmpty) throw Exception('API_KEYS_EMPTY');
 
     final baseUrl = getBaseUrl();
+    final CancelToken? requestCancelToken = cancelToken;
     // 視覺模型遇卡頓應快速切換備援（35秒超時），TTS 語音合成保留較長等待（120秒）
     final dio = createDio(
       onLog: onLog,
       receiveTimeout: isTts ? const Duration(seconds: 120) : const Duration(seconds: 35),
     );
 
-    // 依據是 OCR 還是 TTS，決定使用哪一套游標
-    int currentKeyIndex = isTts ? _ttsKeyIndex : _ocrKeyIndex;
+    // 依據是 OCR 還是 TTS，決定使用哪一套游標並正規化至 0..keys.length-1
+    final int rawStartIndex = isTts ? _ttsKeyIndex : _ocrKeyIndex;
+    final int startKeyIndex = ((rawStartIndex % keys.length) + keys.length) % keys.length;
+    if (isTts) {
+      _ttsKeyIndex = startKeyIndex;
+    } else {
+      _ocrKeyIndex = startKeyIndex;
+    }
 
-    while (currentKeyIndex < keys.length) {
+    for (int offset = 0; offset < keys.length; offset++) {
+      final int currentKeyIndex = (startKeyIndex + offset) % keys.length;
       final apiKey = keys[currentKeyIndex];
       onLog?.call('🔄 [${isTts ? 'TTS' : 'OCR'} 系統] 正在使用 API Key ${currentKeyIndex + 1} / ${keys.length}');
 
@@ -281,7 +373,7 @@ class GeminiApiClient {
 
         availableModelCount++;
 
-        final url = Uri.parse('$baseUrl/models/$modelName:generateContent?key=$apiKey');
+        final url = '$baseUrl/models/$modelName:generateContent';
         
         // Handle Gemini 3.7+ breaking changes (remove parameters) using 3-part SemVer
         // gemini-helium → (4, 0, 5), gemini-4-hydrogen → (4, 0, 0)
@@ -343,10 +435,27 @@ class GeminiApiClient {
         int maxRetries = maxRetriesOverride ?? (isTts ? 5 : 1);
         while (retries < maxRetries) {
           try {
-            return await dio.post(url.toString(), cancelToken: cancelToken, data: requestData);
+            if (requestCancelToken?.isCancelled ?? false) {
+              throw DioException(
+                requestOptions: RequestOptions(path: url),
+                type: DioExceptionType.cancel,
+              );
+            }
+            return await dio.post(
+              url,
+              cancelToken: requestCancelToken,
+              data: requestData,
+              options: Options(headers: {'x-goog-api-key': apiKey}),
+            );
           } catch (e) {
-            final isServerError = e.toString().contains('503');
-            final isRateLimit = e.toString().contains('429');
+            if (_isCancelException(e)) {
+              onLog?.call('⏹️ [$modelName] 請求已取消，中止備援輪詢。');
+              rethrow;
+            }
+
+            final int? statusCode = e is DioException ? e.response?.statusCode : null;
+            final bool isServerError = statusCode == 503;
+            final bool isRateLimit = statusCode == 429;
             
             if (isRateLimit && e is DioException) {
               final quotaType = _classifyQuotaError(e);
@@ -382,6 +491,13 @@ class GeminiApiClient {
                 
                 onLog?.call('⏳ [$modelName] RPM 限流，${totalDelayMs/1000} 秒後重試 (第 $retries/$maxRetries 次)...');
                 await Future.delayed(Duration(milliseconds: totalDelayMs));
+                if (requestCancelToken?.isCancelled ?? false) {
+                  onLog?.call('⏹️ [$modelName] 請求已取消，中止重試。');
+                  throw DioException(
+                    requestOptions: RequestOptions(path: url),
+                    type: DioExceptionType.cancel,
+                  );
+                }
                 continue;
               } else {
                 // 非 TTS：不重試，直接換模型
@@ -406,6 +522,13 @@ class GeminiApiClient {
                 
                 onLog?.call('⏳ [$modelName] 503 擁塞，${totalDelayMs/1000} 秒後重試 (第 $retries/$maxRetries 次)...');
                 await Future.delayed(Duration(milliseconds: totalDelayMs));
+                if (requestCancelToken?.isCancelled ?? false) {
+                  onLog?.call('⏹️ [$modelName] 請求已取消，中止重試。');
+                  throw DioException(
+                    requestOptions: RequestOptions(path: url),
+                    type: DioExceptionType.cancel,
+                  );
+                }
                 continue;
               } else {
                 // 非 TTS 遇到 503：不重試，直接換模型
@@ -429,16 +552,21 @@ class GeminiApiClient {
       // 只有在此 Key 確實有模型遇到 RPD 額滿，或所有可用模型都冷卻中時，才推進
       if (hadRpdOnThisKey || availableModelCount == 0) {
         onLog?.call('⚠️ [${isTts ? 'TTS' : 'OCR'} 系統] API Key ${currentKeyIndex + 1} 可用模型額度耗盡，切換下一個 Key。');
-        currentKeyIndex++;
+        final int nextKeyIndex = (currentKeyIndex + 1) % keys.length;
         
+        // 單執行緒條件更新（CAS）：僅當全域游標仍等於本次 Key 時才推進，防止平行請求倒退覆寫
         if (isTts) {
-          _ttsKeyIndex = currentKeyIndex;
+          if (_ttsKeyIndex == currentKeyIndex) {
+            _ttsKeyIndex = nextKeyIndex;
+          }
         } else {
-          _ocrKeyIndex = currentKeyIndex;
+          if (_ocrKeyIndex == currentKeyIndex) {
+            _ocrKeyIndex = nextKeyIndex;
+          }
         }
         
-        if (currentKeyIndex < keys.length) {
-          onLog?.call('🔄 [${isTts ? 'TTS' : 'OCR'} 游標] 切換至 API Key ${currentKeyIndex + 1}');
+        if (offset < keys.length - 1) {
+          onLog?.call('🔄 [${isTts ? 'TTS' : 'OCR'} 游標] 切換至 API Key ${nextKeyIndex + 1}');
         }
       } else {
         // 所有模型都是暫時性失敗（RPM/503），不推進 Key

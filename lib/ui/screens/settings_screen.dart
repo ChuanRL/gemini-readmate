@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gemini_readmate/l10n/generated/app_localizations.dart';
+import '../../services/core/gemini_api_client.dart';
 import '../../services/storage_service.dart';
 import '../../services/prompt_generator.dart';
 
@@ -50,6 +51,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     
     final keysToSave = _apiKeyControllers.map((c) => c.text).toList();
     await StorageService.saveApiKeys(keysToSave);
+    GeminiApiClient.resetKeyCursors(clearModelCache: true);
     
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
