@@ -21,6 +21,7 @@ test/*
 !test/tts_normalize_test.dart
 !test/model_selector_test.dart
 !test/rpd_cache_test.dart
+!test/prompt_generator_test.dart
 lib/main_showcase.dart
 .agents/
 .agent_rules.md

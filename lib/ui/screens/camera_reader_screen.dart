@@ -93,8 +93,7 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
   void initState() {
     super.initState();
     _initAppInfo();
-    _requestPermissions();
-    _initCamera();
+    _initCameraWithPermission();
     _initAudioPlayer();
     
     // 監聽播放完成事件，自動播放下一句
@@ -152,9 +151,21 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
     }
   }
 
-  Future<void> _requestPermissions() async {
-    await Permission.camera.request();
-    _addDebugLog('✅ 權限請求完成');
+  Future<void> _initCameraWithPermission() async {
+    try {
+      final status = await Permission.camera.request();
+      if (!mounted) return;
+      _addDebugLog('✅ 權限請求完成');
+      if (!status.isGranted) {
+        _addDebugLog('⚠️ 未取得相機權限，無法啟動掃描');
+        return;
+      }
+      await _initCamera();
+    } on CameraException catch (e) {
+      _addDebugLog('❌ 相機初始化失敗: ${e.code} ${e.description ?? ''}');
+    } catch (e) {
+      _addDebugLog('❌ 相機初始化異常: $e');
+    }
   }
 
   Future<void> _initAppInfo() async {
@@ -169,15 +180,17 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
   /// 初始化相機
   Future<void> _initCamera() async {
     final cameras = await availableCameras();
+    if (!mounted) return;
     if (cameras.isNotEmpty) {
       final camera = cameras.first;
-      _controller = CameraController(
+      final controller = CameraController(
         camera,
         ResolutionPreset.max,
         enableAudio: false,
         imageFormatGroup: ImageFormatGroup.yuv420, // Android 預設，利於提取亮度
       );
-      await _controller!.initialize();
+      _controller = controller;
+      await controller.initialize();
       if (mounted) {
         setState(() {});
         _startStabilityDetection();
@@ -390,6 +403,7 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
       
       bool isBook = true;
       bool isQuotaExceeded = false;
+      String? pipelineError;
       List<List<Map<String, dynamic>>?> outOfOrderBlocks = [];
       int lastProcessedIndex = 0;
       bool isFirstChunk = true;
@@ -404,9 +418,12 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
       )) {
         if (!mounted || sessionId != _pageSessionId) break;
 
-        if (data['isBook'] == false) {
+        if (data['error'] == 'NOT_A_BOOK') {
           isBook = false;
-          if (data['error'] == 'QUOTA_EXCEEDED') isQuotaExceeded = true;
+        } else if (data['error'] == 'QUOTA_EXCEEDED') {
+          isQuotaExceeded = true;
+        } else if (data['error'] != null && data['error'].toString().isNotEmpty) {
+          pipelineError = data['error'].toString();
         }
         
         if (data['blocks'] != null) {
@@ -433,7 +450,7 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
             List<String> texts = [];
             for (int i = 0; i < outOfOrderBlocks.length; i++) {
                 if (outOfOrderBlocks[i] == null) {
-                    texts.add('... (解析中)');
+                    texts.add('...');
                 } else {
                     texts.add(outOfOrderBlocks[i]!.map((b) => b['text'] as String).join(' '));
                 }
@@ -467,13 +484,23 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
         return;
       }
 
-      if (!isBook || outOfOrderBlocks.isEmpty || outOfOrderBlocks.every((b) => b == null || b.isEmpty)) {
-        _addDebugLog('判斷為非書本或無文字，終止流程');
-        if (!isBook) {
-          _showErrorDialog(AppLocalizations.of(context)!.error_not_a_book);
-        } else {
-          _showErrorDialog(AppLocalizations.of(context)!.error_no_text);
-        }
+      if (!isBook) {
+        _addDebugLog('判斷為非書本，終止流程');
+        _showErrorDialog(AppLocalizations.of(context)!.error_not_a_book);
+        setState(() => _isConnecting = false);
+        return;
+      }
+
+      if (pipelineError != null) {
+        _addDebugLog('❌ 處理流程錯誤: $pipelineError');
+        _showErrorDialog(pipelineError);
+        setState(() => _isConnecting = false);
+        return;
+      }
+
+      if (outOfOrderBlocks.isEmpty || outOfOrderBlocks.every((b) => b == null || b.isEmpty)) {
+        _addDebugLog('未偵測到文字，終止流程');
+        _showErrorDialog(AppLocalizations.of(context)!.error_no_text);
         setState(() => _isConnecting = false);
         return;
       }
@@ -599,7 +626,7 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
     final savedPrompt = StorageService.getPrompt();
     final userPrompt = savedPrompt.isNotEmpty
         ? savedPrompt
-        : DynamicPromptService.getDefaultPrompt(Localizations.localeOf(context));
+        : DynamicPromptService.getDefaultPromptForContext(context);
     final quotaExceededMsg = AppLocalizations.of(context)!.settings_quota_exceeded;
 
     _prefetchSessionId = sessionId;
@@ -1067,8 +1094,9 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
                   
                   if (mounted) {
                     await Future.delayed(const Duration(seconds: 2));
+                    if (!mounted) return;
                     await _controller?.resumePreview();
-                    if (_state == ReaderState.scanning) {
+                    if (mounted && _state == ReaderState.scanning) {
                       _startStabilityDetection();
                     }
                   }

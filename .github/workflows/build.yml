@@ -52,31 +52,99 @@ jobs:
       - name: Add Permissions & Update App Label & Locales
         run: |
           mkdir -p android/app/src/main/res/xml
-          cat << 'EOF' > android/app/src/main/res/xml/locales_config.xml
-          <?xml version="1.0" encoding="utf-8"?>
-          <locale-config xmlns:android="http://schemas.android.com/apk/res/android">
-              <locale android:name="zh-TW"/>
-              <locale android:name="zh-HK"/>
-              <locale android:name="zh-CN"/>
-              <locale android:name="zh"/>
-              <locale android:name="en-US"/>
-              <locale android:name="en"/>
-              <locale android:name="ja"/>
-              <locale android:name="ko"/>
-              <locale android:name="id"/>
-              <locale android:name="vi"/>
-              <locale android:name="th"/>
-              <locale android:name="hi"/>
-              <locale android:name="bn"/>
-              <locale android:name="es"/>
-              <locale android:name="fr"/>
-              <locale android:name="de"/>
-              <locale android:name="pt"/>
-              <locale android:name="it"/>
-              <locale android:name="ar"/>
-              <locale android:name="sw"/>
-          </locale-config>
+
+          cat << 'EOF' > generate_android_locales.py
+          import json
+          import os
+
+          def escape_android_xml(text):
+              return (
+                  text.replace("&", "&amp;")
+                  .replace("<", "&lt;")
+                  .replace(">", "&gt;")
+                  .replace('"', '\\"')
+                  .replace("'", "\\'")
+              )
+
+          # 29 個 Flutter 原生支援地區（ht 不在 kMaterialSupportedLanguages，海地提供 fr-HT）
+          supported_regions = [
+              "zh-TW", "zh-HK", "zh-CN", "zh-MY",
+              "en-US", "en-GB", "en-CA", "en-AU", "en-IN",
+              "ja", "ko", "id", "vi", "th", "hi", "bn",
+              "es-ES", "es-MX", "es-GT", "es-PY",
+              "fr-FR", "fr-CA", "fr-HT",
+              "de", "pt-PT", "pt-BR", "it", "ar", "sw",
+          ]
+
+          # 額外同步生成 5 個母語基礎目錄，確保未列於 29 地區的同語系國家仍顯示母語 App 名稱
+          extra_base_langs = ["zh", "en", "es", "fr", "pt"]
+
+          # 未獨立建立 ARB 的地區對照來源
+          arb_override = {
+              "zh-MY": "app_zh_CN.arb",
+              "en-GB": "app_en.arb",
+              "en-CA": "app_en.arb",
+              "en-AU": "app_en.arb",
+              "en-IN": "app_en.arb",
+              "es-ES": "app_es.arb",
+              "es-MX": "app_es.arb",
+              "es-GT": "app_es.arb",
+              "es-PY": "app_es.arb",
+              "fr-FR": "app_fr.arb",
+              "fr-CA": "app_fr.arb",
+              "fr-HT": "app_fr.arb",
+              "pt-PT": "app_pt.arb",
+              "pt-BR": "app_pt.arb",
+          }
+
+          def load_app_title(arb_filename):
+              path = os.path.join("lib", "l10n", arb_filename)
+              with open(path, "r", encoding="utf-8") as f:
+                  data = json.load(f)
+              title = data.get("app_title")
+              if not title:
+                  raise ValueError(f"Missing app_title in {path}")
+              return title
+
+          def write_strings_xml(folder, title):
+              os.makedirs(folder, exist_ok=True)
+              escaped = escape_android_xml(title)
+              content = (
+                  '<?xml version="1.0" encoding="utf-8"?>\n'
+                  "<resources>\n"
+                  f'    <string name="app_name">{escaped}</string>\n'
+                  '    <string name="dummy_for_language_picker">locale_trigger</string>\n'
+                  "</resources>\n"
+              )
+              with open(os.path.join(folder, "strings.xml"), "w", encoding="utf-8") as f:
+                  f.write(content)
+
+          # 1. locales_config.xml
+          os.makedirs("android/app/src/main/res/xml", exist_ok=True)
+          locale_lines = [f'    <locale android:name="{loc}"/>' for loc in supported_regions]
+          locales_xml = (
+              '<?xml version="1.0" encoding="utf-8"?>\n'
+              '<locale-config xmlns:android="http://schemas.android.com/apk/res/android">\n'
+              + "\n".join(locale_lines)
+              + "\n</locale-config>\n"
+          )
+          with open("android/app/src/main/res/xml/locales_config.xml", "w", encoding="utf-8") as f:
+              f.write(locales_xml)
+
+          # 2. 基礎預設 values/strings.xml（對齊 l10n.yaml template-arb-file: app_en.arb）
+          default_title = load_app_title("app_en.arb")
+          write_strings_xml("android/app/src/main/res/values", default_title)
+
+          # 3. 29 地區 + 5 基礎母語目錄
+          for lang in supported_regions + extra_base_langs:
+              arb_file = arb_override.get(lang, f"app_{lang.replace('-', '_')}.arb")
+              title = load_app_title(arb_file)
+              android_lang = lang.replace("-", "-r")
+              write_strings_xml(f"android/app/src/main/res/values-{android_lang}", title)
+
+          print(f"Generated locales_config.xml ({len(supported_regions)} regions) and strings.xml ({len(supported_regions) + len(extra_base_langs) + 1} folders).")
           EOF
+          python3 generate_android_locales.py
           
           cat << 'EOF' > patch_manifest.py
           import xml.etree.ElementTree as ET
@@ -89,10 +157,9 @@ jobs:
           root = tree.getroot()
           
           # Update Label and add localeConfig
-          ns = {"android": "http://schemas.android.com/apk/res/android"}
           app = root.find("application")
           if app is not None:
-              app.set("{http://schemas.android.com/apk/res/android}label", "小樹懶伴讀")
+              app.set("{http://schemas.android.com/apk/res/android}label", "@string/app_name")
               app.set("{http://schemas.android.com/apk/res/android}localeConfig", "@xml/locales_config")
           
           # Add permissions safely
@@ -114,32 +181,6 @@ jobs:
           tree.write(manifest_path, encoding="utf-8", xml_declaration=True)
           EOF
           python3 patch_manifest.py
-          
-          # Generate dummy native strings.xml so Android 13+ OS detects the languages
-          # 1. Create base default strings.xml to prevent Lint 'ExtraTranslation' error
-          mkdir -p "android/app/src/main/res/values"
-          cat << XML > "android/app/src/main/res/values/strings.xml"
-          <?xml version="1.0" encoding="utf-8"?>
-          <resources>
-              <string name="dummy_for_language_picker">locale_trigger</string>
-          </resources>
-          XML
-          
-          # 2. Create strings.xml for each language
-          for lang in zh-TW zh-HK zh-CN zh en-US en ja ko id vi th hi bn es fr de pt it ar sw; do
-            if [[ $lang == *"-"* ]]; then
-              android_lang=$(echo "$lang" | sed 's/-/-r/')
-            else
-              android_lang=$lang
-            fi
-            mkdir -p "android/app/src/main/res/values-$android_lang"
-            cat << XML > "android/app/src/main/res/values-$android_lang/strings.xml"
-          <?xml version="1.0" encoding="utf-8"?>
-          <resources>
-              <string name="dummy_for_language_picker">locale_trigger</string>
-          </resources>
-          XML
-          done
           
       - name: Setup Keystore
         run: |

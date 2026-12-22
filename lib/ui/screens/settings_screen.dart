@@ -34,7 +34,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     if (_promptController.text.isEmpty) {
        _promptController.text = savedPrompt.isNotEmpty 
            ? savedPrompt 
-           : DynamicPromptService.getDefaultPrompt(Localizations.localeOf(context));
+           : DynamicPromptService.getDefaultPromptForContext(context);
     }
   }
   
@@ -56,7 +56,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   }
 
   void _saveSettings() async {
-    await StorageService.savePrompt(_promptController.text);
+    final rawPrompt = _promptController.text.trim();
+    final currentDefault = DynamicPromptService.getDefaultPromptForContext(context).trim();
+    await StorageService.savePrompt(rawPrompt == currentDefault ? '' : rawPrompt);
     await StorageService.saveBaseUrl(_urlController.text);
     
     final keysToSave = _apiKeyControllers.map((c) => c.text).toList();

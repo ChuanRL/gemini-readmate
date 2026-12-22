@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:dio/dio.dart';
+
 import 'core/gemini_api_client.dart';
 import '1_rotation/rotation_service.dart';
 import '2_crop/crop_service.dart';
@@ -42,11 +44,19 @@ class GeminiService {
       );
 
     } catch (e) {
-      if (e.toString().contains('QUOTA_EXCEEDED')) {
+      if (e is DioException &&
+          (CancelToken.isCancel(e) || e.type == DioExceptionType.cancel)) {
+        onLog?.call('⏹️ 處理流程已取消');
+        return;
+      }
+      final errMsg = e.toString();
+      if (errMsg.contains('NOT_A_BOOK')) {
+        yield {'isBook': false, 'error': 'NOT_A_BOOK', 'text': ''};
+      } else if (errMsg.contains('QUOTA_EXCEEDED')) {
         yield {'isBook': false, 'error': 'QUOTA_EXCEEDED', 'text': ''};
       } else {
         onLog?.call('❌ 處理流程發生錯誤: $e');
-        yield {'isBook': false, 'error': e.toString(), 'text': ''};
+        yield {'isBook': true, 'error': errMsg, 'text': ''};
       }
     }
   }

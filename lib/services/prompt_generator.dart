@@ -1,58 +1,101 @@
 import 'package:flutter/material.dart';
 
 class DynamicPromptService {
-  static String getDefaultPrompt(Locale locale) {
-    final code = '${locale.languageCode}_${locale.countryCode ?? ''}';
-    
-    switch (code) {
-      // ── 中文系 ──
-      case 'zh_TW': return '中文以台灣傳統口音朗讀，英語則以英國口音朗讀。遇到6歲以下兒童不宜的不要朗讀，語速為0.9。';
-      case 'zh_HK': return '中文以香港口音朗讀，英語則以英國口音朗讀。遇到6歲以下兒童不宜的不要朗讀，語速為0.9。';
-      case 'zh_CN': return '中文以中国大陆口音朗读，英语则以英国口音朗读。遇到6岁以下儿童不宜的不要朗读，语速为0.9。';
-      case 'zh_MY': return '中文以马来西亚口音朗读，英语则以英国口音朗读。遇到6岁以下儿童不宜的不要朗读，语速为0.9。';
-      
-      // ── 英文系 ──
-      case 'en_GB': return 'Read English with a United Kingdom accent, and Chinese with a traditional Taiwan accent. Do not read content inappropriate for children under 6. Speech rate is 0.9.';
-      case 'en_US': return 'Read English with a United States accent, and Chinese with a traditional Taiwan accent. Do not read content inappropriate for children under 6. Speech rate is 0.9.';
-      case 'en_CA': return 'Read English with a Canada accent, and Chinese with a traditional Taiwan accent. Do not read content inappropriate for children under 6. Speech rate is 0.9.';
-      case 'en_AU': return 'Read English with an Australia accent, and Chinese with a traditional Taiwan accent. Do not read content inappropriate for children under 6. Speech rate is 0.9.';
-      case 'en_IN': return 'Read English with an India accent, and Chinese with a traditional Taiwan accent. Do not read content inappropriate for children under 6. Speech rate is 0.9.';
+  static const Map<String, String> _regionalPrompts = {
+    // ── 華語圈 ──
+    'zh_TW': '中文以台灣口音朗讀，英語以英國口音朗讀，語速為0.9。請用生動活潑、說故事的語氣朗讀。',
+    'zh_HK': '中文以香港粵語（廣東話）朗讀，英語以英國口音朗讀，語速為0.9。請用生動活潑、說故事的語氣朗讀。',
+    'zh_CN': '中文以中国大陆普通话朗读，英语以英国口音朗读，语速为0.9。请用生动活泼、讲故事的语气朗读。',
+    'zh_MY': '中文以马来西亚华语口音朗读，英语以英国口音朗读，语速为0.9。请用生动活泼、讲故事的语气朗读。',
 
-      // ── 西班牙文系 ──
-      case 'es_ES': return 'Lee español con acento de España, y el inglés con acento británico. No leas contenido inapropiado para niños menores de 6 años. La velocidad de lectura es 0.9.';
-      case 'es_MX': return 'Lee español con acento de México, y el inglés con acento británico. No leas contenido inapropiado para niños menores de 6 años. La velocidad de lectura es 0.9.';
-      case 'es_GT': return 'Lee español con acento de Guatemala, y el inglés con acento británico. No leas contenido inapropiado para niños menores de 6 años. La velocidad de lectura es 0.9.';
-      case 'es_PY': return 'Lee español con acento de Paraguay, y el inglés con acento británico. No leas contenido inapropiado para niños menores de 6 años. La velocidad de lectura es 0.9.';
+    // ── 英語圈 ──
+    'en_GB': 'Read English with a British accent and Chinese with a Taiwanese accent at a speaking rate of 0.9. Use a lively, engaging storytelling tone.',
+    'en_US': 'Read English with an American accent and Chinese with a Taiwanese accent at a speaking rate of 0.9. Use a lively, engaging storytelling tone.',
+    'en_CA': 'Read English with a Canadian accent and Chinese with a Taiwanese accent at a speaking rate of 0.9. Use a lively, engaging storytelling tone.',
+    'en_AU': 'Read English with an Australian accent and Chinese with a Taiwanese accent at a speaking rate of 0.9. Use a lively, engaging storytelling tone.',
+    'en_IN': 'Read English with an Indian accent and Chinese with a Taiwanese accent at a speaking rate of 0.9. Use a lively, engaging storytelling tone.',
 
-      // ── 法文系 ──
-      case 'fr_FR': return 'Lisez le français avec un accent de France, et l\'anglais avec un accent britannique. Ne lisez pas de contenu inapproprié pour les enfants de moins de 6 ans. La vitesse de lecture est de 0.9.';
-      case 'fr_CA': return 'Lisez le français avec un accent du Canada, et l\'anglais avec un accent britannique. Ne lisez pas de contenu inapproprié pour les enfants de moins de 6 ans. La vitesse de lecture est de 0.9.';
-      case 'fr_HT': return 'Lisez le français avec un accent d\'Haïti, et l\'anglais avec un accent britannique. Ne lisez pas de contenu inapproprié pour les enfants de moins de 6 ans. La vitesse de lecture est de 0.9.';
+    // ── 西班牙文系 ──
+    'es_ES': 'Lee el español con acento de España y el inglés con acento británico a una velocidad de 0.9. Usa un tono animado y expresivo, como si contaras un cuento.',
+    'es_MX': 'Lee el español con acento mexicano y el inglés con acento británico a una velocidad de 0.9. Usa un tono animado y expresivo, como si contaras un cuento.',
+    'es_GT': 'Lee el español con acento guatemalteco y el inglés con acento británico a una velocidad de 0.9. Usa un tono animado y expresivo, como si contaras un cuento.',
+    'es_PY': 'Lee el español con acento paraguayo y el inglés con acento británico a una velocidad de 0.9. Usa un tono animado y expresivo, como si contaras un cuento.',
 
-      // ── 葡萄牙文 ──
-      case 'pt_PT': return 'Leia português com sotaque de Portugal e inglês com sotaque britânico. Não leia conteúdos inadequados para crianças menores de 6 anos. A velocidade de leitura é 0.9.';
-      case 'pt_BR': return 'Leia português com sotaque do Brasil e inglês com sotaque britânico. Não leia conteúdos inadequados para crianças menores de 6 anos. A velocidade de leitura é 0.9.';
+    // ── 法文系 ──
+    'fr_FR': 'Lis le français avec un accent de France et l\'anglais avec un accent britannique, à une vitesse de 0.9. Adopte un ton vivant et expressif, comme pour raconter une histoire.',
+    'fr_CA': 'Lis le français avec un accent canadien-français et l\'anglais avec un accent britannique, à une vitesse de 0.9. Adopte un ton vivant et expressif, comme pour raconter une histoire.',
+    'fr_HT': 'Lis le français avec un accent haïtien et l\'anglais avec un accent britannique, à une vitesse de 0.9. Adopte un ton vivant et expressif, comme pour raconter une histoire.',
 
-      // ── 其他語言 ──
-      case 'ja_JP': return '日本語は日本のアクセントで、英語はイギリスのアクセントで読んでください。6歳未満の子供に不適切な内容は読まないでください。読み上げ速度は0.9です。';
-      case 'ko_KR': return '한국어는 한국 억양으로, 영어는 영국 억양으로 읽어주세요. 6세 미만 어린이에게 부적절한 내용은 읽지 마세요. 읽기 속도는 0.9입니다.';
-      case 'ar_SA': return 'اقرأ العربية بلهجة المملكة العربية السعودية، والإنجليزية بلهجة بريطانية. لا تقرأ المحتوى غير المناسب للأطفال دون سن السادسة. سرعة القراءة هي 0.9.';
-      case 'th_TH': return 'อ่านภาษาไทยด้วยสำเนียงไทย และภาษาอังกฤษด้วยสำเนียงอังกฤษ ห้ามอ่านเนื้อหาที่ไม่เหมาะสมสำหรับเด็กอายุต่ำกว่า 6 ปี ความเร็วในการอ่านคือ 0.9';
-      case 'vi_VN': return 'Đọc tiếng Việt với giọng Việt Nam và tiếng Anh với giọng Anh. Không đọc nội dung không phù hợp với trẻ em dưới 6 tuổi. Tốc độ đọc là 0.9.';
-      case 'id_ID': return 'Baca bahasa Indonesia dengan aksen Indonesia, dan bahasa Inggris dengan aksen Inggris. Jangan baca konten yang tidak pantas untuk anak di bawah 6 tahun. Kecepatan membaca adalah 0.9.';
-      case 'de_DE': return 'Lesen Sie Deutsch mit einem Akzent aus Deutschland und Englisch mit einem britischen Akzent. Lesen Sie keine Inhalte, die für Kinder unter 6 Jahren ungeeignet sind. Die Lesegeschwindigkeit beträgt 0.9.';
-      case 'it_IT': return 'Leggi l\'italiano con accento italiano e l\'inglese con accento britannico. Non leggere contenuti inappropriati per bambini di età inferiore a 6 anni. La velocità di lettura è 0.9.';
-      case 'hi_IN': return 'हिंदी को भारतीय लहजे में और अंग्रेजी को ब्रिटिश लहजे में पढ़ें। 6 वर्ष से कम उम्र के बच्चों के लिए अनुपयुक्त सामग्री न पढ़ें। पढ़ने की गति 0.9 है।';
-      case 'bn_BD': return 'বাংলা বাংলাদেশের উচ্চারণে এবং ইংরেজি ব্রিটিশ উচ্চারণে পড়ুন। ৬ বছরের কম বয়সী শিশুদের জন্য অনুপযুক্ত বিষয়বস্তু পড়বেন না। পড়ার গতি 0.9।';
-      case 'sw_KE': return 'Soma Kiswahili kwa lafudhi ya Kenya, na Kiingereza kwa lafudhi ya Uingereza. Usisome maudhui yasiyofaa kwa watoto walio chini ya miaka 6. Kasi ya kusoma ni 0.9.';
-      case 'ht_HT': return 'Li kreyòl ayisyen ak aksan Ayiti, epi angle ak aksan britanik. Pa li kontni ki pa apwopriye pou timoun ki gen mwens pase 6 zan. Vitès lekti a se 0.9.';
-      
-      default:
-        // 萬一抓不到，使用英文預設，以美國口音與傳統台灣中文
-        if (locale.languageCode == 'en') {
-          return 'Read English with a United States accent, and Chinese with a traditional Taiwan accent. Do not read content inappropriate for children under 6. Speech rate is 0.9.';
-        }
-        return '中文以台灣傳統口音朗讀，英語則以英國口音朗讀。遇到6歲以下兒童不宜的不要朗讀，語速為0.9。';
+    // ── 葡萄牙文 ──
+    'pt_PT': 'Lê o português com sotaque de Portugal e o inglês com sotaque britânico, à velocidade de 0.9. Usa um tom animado e expressivo, como quem conta uma história.',
+    'pt_BR': 'Leia o português com sotaque brasileiro e o inglês com sotaque britânico, na velocidade de 0.9. Use um tom animado e expressivo, como quem conta uma história.',
+
+    // ── 其他語言 ──
+    'ja_JP': '日本語は自然な日本のアクセントで、英語はイギリス英語のアクセントで、速度0.9で読み上げてください。読み聞かせのように、いきいきとした楽しい語り口でお願いします。',
+    'ko_KR': '한국어는 자연스러운 한국어 억양으로, 영어는 영국식 억양으로 0.9배속으로 읽어 주세요. 동화를 들려주듯 생동감 있고 재미있는 어조로 읽어 주세요.',
+    'id_ID': 'Baca bahasa Indonesia dengan logat Indonesia yang alami dan bahasa Inggris dengan aksen Inggris Britania pada kecepatan 0.9. Gunakan nada yang ceria dan ekspresif seperti sedang mendongeng.',
+    'vi_VN': 'Đọc tiếng Việt bằng giọng Việt Nam tự nhiên và tiếng Anh bằng giọng Anh-Anh, với tốc độ 0.9. Hãy dùng giọng điệu sinh động, truyền cảm như đang kể chuyện.',
+    'th_TH': 'อ่านภาษาไทยด้วยสำเนียงไทยที่เป็นธรรมชาติ และภาษาอังกฤษด้วยสำเนียงอังกฤษ ที่ความเร็ว 0.9 ใช้น้ำเสียงที่สดใส มีชีวิตชีวา เหมือนกำลังเล่านิทาน',
+    'hi_IN': 'हिंदी को स्वाभाविक भारतीय लहजे में और अंग्रेज़ी को ब्रिटिश लहजे में 0.9 की गति से पढ़ें। कहानी सुनाने की तरह जीवंत और रोचक अंदाज़ में बोलें।',
+    'bn_BD': 'বাংলাকে স্বাভাবিক বাংলাদেশি উচ্চারণে এবং ইংরেজিকে ব্রিটিশ উচ্চারণে 0.9 গতিতে পড়ুন। গল্প বলার মতো প্রাণবন্ত ও আনন্দময় ভঙ্গিতে পড়ুন।',
+    'de_DE': 'Lies Deutsch mit natürlichem deutschem Akzent und Englisch mit britischem Akzent im Tempo 0.9. Sprich lebendig und ausdrucksstark, als würdest du eine Geschichte vorlesen.',
+    'it_IT': 'Leggi l\'italiano con accento italiano naturale e l\'inglese con accento britannico a velocità 0.9. Usa un tono vivace ed espressivo, come quando si racconta una fiaba.',
+    'ar_SA': 'اقرأ العربية بلهجة سعودية طبيعية والإنجليزية بلهجة بريطانية بسرعة 0.9. استخدم نبرة حيوية ومعبّرة كما لو كنت تروي قصة.',
+    'sw_KE': 'Soma Kiswahili kwa lafudhi ya asili ya Kenya na Kiingereza kwa lafudhi ya Uingereza kwa kasi ya 0.9. Tumia sauti changamfu na yenye mvuto kama unavyosimulia hadithi.',
+    'ht_HT': 'Li kreyòl ayisyen ak yon aksan ayisyen natirèl epi li angle ak yon aksan britanik nan vitès 0.9. Sèvi ak yon ton vivan ak ekspresif, tankou w ap rakonte yon istwa.',
+  };
+
+  static const Map<String, String> _languageDefaults = {
+    'zh': '中文以台灣口音朗讀，英語以英國口音朗讀，語速為0.9。請用生動活潑、說故事的語氣朗讀。',
+    'en': 'Read English with an American accent and Chinese with a Taiwanese accent at a speaking rate of 0.9. Use a lively, engaging storytelling tone.',
+    'es': 'Lee el español con un acento natural y el inglés con acento británico a una velocidad de 0.9. Usa un tono animado y expresivo, como si contaras un cuento.',
+    'fr': 'Lis le français avec un accent naturel et l\'anglais avec un accent britannique, à une vitesse de 0.9. Adopte un ton vivant et expressif, comme pour raconter une histoire.',
+    'pt': 'Leia o português com sotaque natural e o inglês com sotaque britânico, na velocidade de 0.9. Use um tom animado e expressivo, como quem conta uma história.',
+    'ja': '日本語は自然な日本のアクセントで、英語はイギリス英語のアクセントで、速度0.9で読み上げてください。読み聞かせのように、いきいきとした楽しい語り口でお願いします。',
+    'ko': '한국어는 자연스러운 한국어 억양으로, 영어는 영국식 억양으로 0.9배속으로 읽어 주세요. 동화를 들려주듯 생동감 있고 재미있는 어조로 읽어 주세요.',
+    'id': 'Baca bahasa Indonesia dengan logat Indonesia yang alami dan bahasa Inggris dengan aksen Inggris Britania pada kecepatan 0.9. Gunakan nada yang ceria dan ekspresif seperti sedang mendongeng.',
+    'vi': 'Đọc tiếng Việt bằng giọng Việt Nam tự nhiên và tiếng Anh bằng giọng Anh-Anh, với tốc độ 0.9. Hãy dùng giọng điệu sinh động, truyền cảm như đang kể chuyện.',
+    'th': 'อ่านภาษาไทยด้วยสำเนียงไทยที่เป็นธรรมชาติ และภาษาอังกฤษด้วยสำเนียงอังกฤษ ที่ความเร็ว 0.9 ใช้น้ำเสียงที่สดใส มีชีวิตชีวา เหมือนกำลังเล่านิทาน',
+    'hi': 'हिंदी को स्वाभाविक भारतीय लहजे में और अंग्रेज़ी को ब्रिटिश लहजे में 0.9 की गति से पढ़ें। कहानी सुनाने की तरह जीवंत और रोचक अंदाज़ में बोलें।',
+    'bn': 'বাংলাকে স্বাভাবিক বাংলাদেশি উচ্চারণে এবং ইংরেজিকে ব্রিটিশ উচ্চারণে 0.9 গতিতে পড়ুন। গল্প বলার মতো প্রাণবন্ত ও আনন্দময় ভঙ্গিতে পড়ুন।',
+    'de': 'Lies Deutsch mit natürlichem deutschem Akzent und Englisch mit britischem Akzent im Tempo 0.9. Sprich lebendig und ausdrucksstark, als würdest du eine Geschichte vorlesen.',
+    'it': 'Leggi l\'italiano con accento italiano naturale e l\'inglese con accento britannico a velocità 0.9. Usa un tono vivace ed espressivo, come quando si racconta una fiaba.',
+    'ar': 'اقرأ العربية بنطق عربي فصيح وطبيعي والإنجليزية بلهجة بريطانية بسرعة 0.9. استخدم نبرة حيوية ومعبّرة كما لو كنت تروي قصة.',
+    'sw': 'Soma Kiswahili kwa lafudhi ya asili na Kiingereza kwa lafudhi ya Uingereza kwa kasi ya 0.9. Tumia sauti changamfu na yenye mvuto kama unavyosimulia hadithi.',
+    'ht': 'Li kreyòl ayisyen ak yon aksan ayisyen natirèl epi li angle ak yon aksan britanik nan vitès 0.9. Sèvi ak yon ton vivan ak ekspresif, tankou w ap rakonte yon istwa.',
+  };
+
+  /// 依 UI 與平台語系產生預設 TTS Prompt（純函式，不隱式讀取全域 PlatformDispatcher）：
+  /// 1. 特例：系統為 ht（海地克里奧爾語）且 UI 原生退回 en 時，回傳 ht_HT 預設
+  /// 2. 完整 languageCode_countryCode（UI 缺國碼時僅借用同語系的 platformLocale 國碼）
+  /// 3. 純 languageCode 預設
+  /// 4. 英文最終保底
+  static String getDefaultPrompt(Locale locale, {Locale? platformLocale}) {
+    final lang = locale.languageCode.toLowerCase();
+    final platformLang = platformLocale?.languageCode.toLowerCase();
+
+    if (platformLang == 'ht' && lang == 'en') {
+      return _regionalPrompts['ht_HT']!;
     }
+
+    String country = (locale.countryCode ?? '').toUpperCase();
+    if (country.isEmpty && platformLocale != null && platformLang == lang) {
+      country = (platformLocale.countryCode ?? '').toUpperCase();
+    }
+
+    if (country.isNotEmpty) {
+      final regional = _regionalPrompts['${lang}_$country'];
+      if (regional != null) return regional;
+    }
+
+    return _languageDefaults[lang] ?? _languageDefaults['en']!;
+  }
+
+  /// 統一畫面端取得預設 Prompt 的入口，避免各畫面傳參邏輯漂移
+  static String getDefaultPromptForContext(BuildContext context) {
+    return getDefaultPrompt(
+      Localizations.localeOf(context),
+      platformLocale: WidgetsBinding.instance.platformDispatcher.locale,
+    );
   }
 }

@@ -358,6 +358,7 @@ class GeminiApiClient {
       onLog?.call('🔄 [${isTts ? 'TTS' : 'OCR'} 系統] 正在使用 API Key ${currentKeyIndex + 1} / ${keys.length}');
 
       bool hadRpdOnThisKey = false; // 追蹤此 Key 是否有真正的 RPD 額滿
+      int rpdZeroOnThisKey = 0;     // 追蹤此 Key 回傳 RPD=0 的模型數量
       int availableModelCount = 0;  // 追蹤此 Key 有多少可用模型
 
       for (int i = 0; i < topModels.length; i++) {
@@ -453,6 +454,7 @@ class GeminiApiClient {
                 // RPD=0：該模型尚未開放，記錄最新嘗試時間，30 天後重試
                 onLog?.call('🚫 [$modelName] RPD=0，此帳戶目前無法使用此模型，30 天內跳過。');
                 RpdCacheService.markModelBlocked(apiKey, modelName);
+                rpdZeroOnThisKey++;
                 break; // 換下一個模型
               }
 
@@ -538,8 +540,10 @@ class GeminiApiClient {
       }
       
       // 判定是否應該推進 Key 游標：
-      // 只有在此 Key 確實有模型遇到 RPD 額滿，或所有可用模型都冷卻中時，才推進
-      if (hadRpdOnThisKey || availableModelCount == 0) {
+      // 當此 Key 有模型 RPD 額滿、所有模型皆冷卻中，或本次所有可用模型全數回傳 RPD=0 時，才推進
+      final bool allAvailableRpdZero =
+          availableModelCount > 0 && rpdZeroOnThisKey >= availableModelCount;
+      if (hadRpdOnThisKey || availableModelCount == 0 || allAvailableRpdZero) {
         onLog?.call('⚠️ [${isTts ? 'TTS' : 'OCR'} 系統] API Key ${currentKeyIndex + 1} 可用模型額度耗盡，切換下一個 Key。');
         final int nextKeyIndex = (currentKeyIndex + 1) % keys.length;
         

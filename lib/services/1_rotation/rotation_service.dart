@@ -95,7 +95,7 @@ class RotationService {
       
       bool isDoc = layoutJson['is_document'] ?? true;
       if (!isDoc) {
-        throw Exception('這看起來不是圖書或文件喔！請對準書本再試一次。');
+        throw Exception('NOT_A_BOOK');
       }
       
       detectedRotation = (layoutJson['rotation_needed_degrees'] as num?)?.toInt() ?? 0;
@@ -110,7 +110,7 @@ class RotationService {
       final errMsg = e.toString();
       if (errMsg.contains('QUOTA_EXCEEDED') ||
           errMsg.contains('API_KEYS_EMPTY') ||
-          errMsg.contains('這看起來不是圖書或文件喔')) {
+          errMsg.contains('NOT_A_BOOK')) {
         rethrow; // 將取消、額度耗盡、缺少金鑰與非書本錯誤往上拋，避免白跑後續階段
       }
       onLog?.call('⚠️ [Phase 1] 測量角度失敗，預設不旋轉: $e');
