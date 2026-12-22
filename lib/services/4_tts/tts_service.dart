@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 
 import '../core/gemini_api_client.dart';
+import '../model_selector_service.dart';
 
 class TtsService {
   static Uint8List _addWavHeader(Uint8List pcmData, int sampleRate, int channels, int bitDepth) {
@@ -152,7 +153,62 @@ class TtsService {
     if (rateMatch != null) {
       sampleRate = int.tryParse(rateMatch.group(1)!) ?? 24000;
     }
-    return _addWavHeader(rawBytes, sampleRate, 1, 16);
+    int channels = 1;
+    final channelsMatch = RegExp(r'channels=(\d+)', caseSensitive: false).firstMatch(rawMimeType);
+    if (channelsMatch != null) {
+      final parsedChannels = int.tryParse(channelsMatch.group(1)!);
+      if (parsedChannels != null && parsedChannels > 0) {
+        channels = parsedChannels;
+      }
+    }
+    return _addWavHeader(rawBytes, sampleRate, channels, 16);
+  }
+
+  /// 依 TTS 模型世代建構原生請求內容：
+  /// - 3.8+：純文字放 parts[0].text，非空風格指令放 parts[0].speechMetadata.style（避免被唸出）
+  /// - 3.8 以下或無版號：維持既有內嵌指令格式，不帶 speechMetadata
+  @visibleForTesting
+  static Map<String, dynamic> buildRequestPayload({
+    required String modelName,
+    required String chunkText,
+    required String userPrompt,
+  }) {
+    final int? semVerKey = ModelSelectorService.resolveSemVerKey(modelName);
+    final bool useSpeechMetadata = semVerKey != null && semVerKey >= 30800;
+    final String trimmedPrompt = userPrompt.trim();
+
+    final Map<String, dynamic> part;
+    if (useSpeechMetadata) {
+      part = {'text': chunkText};
+      if (trimmedPrompt.isNotEmpty) {
+        part['speechMetadata'] = {'style': trimmedPrompt};
+      }
+    } else {
+      const baseInstruction =
+          'You are a dedicated voice reader. Read aloud the exact original text provided in "Text to read". Preserve the original language and words perfectly. Your sole task is to generate the spoken audio for this text. Style preferences: ';
+      part = {
+        'text': '$baseInstruction$userPrompt\n\nText to read:\n$chunkText',
+      };
+    }
+
+    return {
+      'contents': [
+        {
+          'role': 'user',
+          'parts': [part],
+        }
+      ],
+      'generationConfig': {
+        'responseModalities': ['AUDIO'],
+        'speechConfig': {
+          'voiceConfig': {
+            'prebuiltVoiceConfig': {
+              'voiceName': 'Puck',
+            }
+          }
+        }
+      },
+    };
   }
 
   /// 依二進位檔頭與 mimeType 正規化音訊輸出：
@@ -201,31 +257,16 @@ class TtsService {
     String chunkText = sentences.join(' ');
     if (chunkText.trim().replaceAll('.', '').replaceAll('。', '').isEmpty) return;
 
-    final baseInstruction = 'You are a dedicated voice reader. Read aloud the exact original text provided in "Text to read". Preserve the original language and words perfectly. Your sole task is to generate the spoken audio for this text. Style preferences: ';
-    final finalPrompt = '$baseInstruction$userPrompt\n\nText to read:\n$chunkText';
-
-    final requestPayload = {
-      "contents": [
-        {"role": "user", "parts": [{"text": finalPrompt}]}
-      ],
-      "generationConfig": {
-        "responseModalities": ["AUDIO"],
-        "speechConfig": {
-          "voiceConfig": {
-            "prebuiltVoiceConfig": {
-              "voiceName": "Puck"
-            }
-          }
-        }
-      }
-    };
-
     final previewText = chunkText.length > 15 ? '${chunkText.substring(0, 15)}...' : chunkText;
     onLog?.call('🗣️ [TTS 請求] 準備朗讀: "$previewText"');
 
     final response = await GeminiApiClient.executeTtsTask(
       topModels: topModels,
-      data: requestPayload,
+      dataBuilder: (modelName) => buildRequestPayload(
+        modelName: modelName,
+        chunkText: chunkText,
+        userPrompt: userPrompt,
+      ),
       onLog: onLog,
     );
     

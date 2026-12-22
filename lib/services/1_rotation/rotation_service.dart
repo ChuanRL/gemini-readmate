@@ -75,6 +75,7 @@ class RotationService {
     try {
       final p1Response = await GeminiApiClient.executeVisionTask(
         topModels: topModels,
+        preferredThinkingLevel: 'LOW',
         data: {
           "contents": [
             {
@@ -85,7 +86,7 @@ class RotationService {
               ]
             }
           ],
-          "generationConfig": {"temperature": 0.0, "responseMimeType": "application/json"}
+          "generationConfig": {"responseMimeType": "application/json"}
         },
         onLog: onLog,
       );

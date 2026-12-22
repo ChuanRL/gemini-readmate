@@ -187,6 +187,31 @@ void main() {
       expect(mp3Result.mimeType, 'audio/mpeg');
       expect(mp3Result.bytes, id3Mp3Bytes);
     });
+
+    test('Raw PCM honors channels=2 and safely falls back to 1 when channels<=0', () {
+      final rawPcm = Uint8List.fromList([0x01, 0x00, 0x02, 0x00, 0x03, 0x00, 0x04, 0x00]);
+
+      final stereoResult = TtsService.normalizeAudio(
+        rawPcm,
+        'audio/L16;codec=pcm;rate=24000;channels=2',
+      );
+      final stereoData = ByteData.sublistView(stereoResult.bytes);
+      expect(stereoResult.mimeType, 'audio/wav');
+      expect(stereoResult.bytes.length, 44 + rawPcm.length);
+      expect(stereoData.getUint16(22, Endian.little), 2);
+      expect(stereoData.getUint32(24, Endian.little), 24000);
+      expect(stereoData.getUint32(28, Endian.little), 24000 * 2 * 2);
+      expect(stereoData.getUint16(32, Endian.little), 4);
+      expect(stereoData.getUint16(34, Endian.little), 16);
+
+      final invalidChannelResult = TtsService.normalizeAudio(
+        rawPcm,
+        'audio/L16;codec=pcm;rate=16000;channels=0',
+      );
+      final invalidData = ByteData.sublistView(invalidChannelResult.bytes);
+      expect(invalidData.getUint16(22, Endian.little), 1);
+      expect(invalidData.getUint32(24, Endian.little), 16000);
+    });
   });
 
   group('TtsService.hasMp3Header', () {
@@ -196,6 +221,59 @@ void main() {
       expect(TtsService.hasMp3Header(Uint8List.fromList([0xFF, 0xFB, 0x90, 0x02])), isFalse);
       expect(TtsService.hasMp3Header(Uint8List.fromList([0xFF, 0xFB, 0x90, 0x00])), isTrue);
       expect(TtsService.hasMp3Header(Uint8List.fromList([...ascii.encode('ID3'), 4])), isTrue);
+    });
+  });
+
+  group('TtsService.buildRequestPayload', () {
+    test('3.8+ TTS uses speechMetadata.style and keeps pure text in parts[0].text', () {
+      final payload = TtsService.buildRequestPayload(
+        modelName: 'gemini-3.8-flash-tts',
+        chunkText: 'Good morning, everyone.',
+        userPrompt: '  Read with an England accent at 0.9x speed.  ',
+      );
+
+      final contents = payload['contents'] as List<dynamic>;
+      final parts = contents[0]['parts'] as List<dynamic>;
+      final part = parts[0] as Map<String, dynamic>;
+
+      expect(part['text'], 'Good morning, everyone.');
+      expect(part['speechMetadata'], {'style': 'Read with an England accent at 0.9x speed.'});
+      final genConfig = payload['generationConfig'] as Map<String, dynamic>;
+      expect(genConfig['responseModalities'], ['AUDIO']);
+      expect(genConfig.containsKey('thinkingConfig'), isFalse);
+    });
+
+    test('3.8+ TTS omits speechMetadata when userPrompt is blank', () {
+      final payload = TtsService.buildRequestPayload(
+        modelName: 'gemini-3.8-flash-lite-tts',
+        chunkText: 'Hello world.',
+        userPrompt: '   ',
+      );
+
+      final contents = payload['contents'] as List<dynamic>;
+      final parts = contents[0]['parts'] as List<dynamic>;
+      final part = parts[0] as Map<String, dynamic>;
+
+      expect(part['text'], 'Hello world.');
+      expect(part.containsKey('speechMetadata'), isFalse);
+    });
+
+    test('2.5 and 3.1 TTS keep legacy inline instruction without speechMetadata', () {
+      for (final model in ['gemini-3.1-flash-tts-preview', 'gemini-2.5-flash-tts']) {
+        final payload = TtsService.buildRequestPayload(
+          modelName: model,
+          chunkText: 'Story sentence.',
+          userPrompt: 'Style prompt',
+        );
+
+        final contents = payload['contents'] as List<dynamic>;
+        final parts = contents[0]['parts'] as List<dynamic>;
+        final part = parts[0] as Map<String, dynamic>;
+
+        expect(part.containsKey('speechMetadata'), isFalse, reason: model);
+        expect(part['text'], contains('Style preferences: Style prompt'), reason: model);
+        expect(part['text'], endsWith('Text to read:\nStory sentence.'), reason: model);
+      }
     });
   });
 }

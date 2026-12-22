@@ -26,7 +26,7 @@ class GeminiService {
 
       final rotationResult = await RotationService.detectRotation(
         imageBytes: imageBytes,
-        topModels: speedModels,
+        topModels: layoutModels,
         onLog: onLog,
       );
 

@@ -152,6 +152,7 @@ Respond ONLY with JSON using coordinate ranges 0 to 1000.
     final p2Response = await GeminiApiClient.executeVisionTask(
       topModels: topModels,
       maxRetries: 1, // Layout 模型如果失敗 (如 503)，不再重試 3 次浪費時間，直接切換到下一個順位模型
+      preferredThinkingLevel: 'LOW',
       data: {
         "contents": [
           {
@@ -162,7 +163,7 @@ Respond ONLY with JSON using coordinate ranges 0 to 1000.
             ]
           }
         ],
-        "generationConfig": {"temperature": 0.0, "responseMimeType": "application/json"}
+        "generationConfig": {"responseMimeType": "application/json"}
       },
       onLog: onLog,
     );

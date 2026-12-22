@@ -67,31 +67,48 @@ void main() {
       });
     });
 
-    test('maps regional locales to accurate local accents including zh_HK Cantonese and polished terms', () {
+    test('maps regional locales to accurate local accents including zh_HK Cantonese and England accent', () {
       final regionalMarkers = <(String, String, String)>[
         ('zh', 'TW', '台灣口音'),
+        ('zh', 'TW', '英格蘭口音'),
         ('zh', 'HK', '香港粵語（廣東話）'),
+        ('zh', 'HK', '英格蘭口音'),
         ('zh', 'CN', '中国大陆普通话'),
+        ('zh', 'CN', '英格兰口音'),
         ('zh', 'MY', '马来西亚华语口音'),
-        ('en', 'GB', 'a British accent'),
+        ('zh', 'MY', '英格兰口音'),
+        ('en', 'GB', 'an England accent'),
         ('en', 'US', 'an American accent'),
         ('en', 'CA', 'a Canadian accent'),
         ('en', 'AU', 'an Australian accent'),
         ('en', 'IN', 'an Indian accent'),
         ('es', 'ES', 'acento de España'),
+        ('es', 'ES', 'acento de Inglaterra'),
         ('es', 'MX', 'acento mexicano'),
         ('es', 'GT', 'acento guatemalteco'),
         ('es', 'PY', 'acento paraguayo'),
         ('fr', 'FR', 'accent de France'),
+        ('fr', 'FR', 'accent d\'Angleterre'),
         ('fr', 'CA', 'accent canadien-français'),
         ('fr', 'HT', 'accent haïtien'),
         ('pt', 'PT', 'sotaque de Portugal'),
+        ('pt', 'PT', 'sotaque da Inglaterra'),
         ('pt', 'BR', 'sotaque brasileiro'),
+        ('ja', 'JP', 'イングランド英語のアクセント'),
+        ('ko', 'KR', '잉글랜드식 억양'),
         ('ar', 'SA', 'بلهجة سعودية طبيعية'),
-        ('id', 'ID', 'aksen Inggris Britania'),
-        ('vi', 'VN', 'giọng Anh-Anh'),
+        ('ar', 'SA', 'بلهجة إنجلترا'),
+        ('id', 'ID', 'aksen bahasa Inggris dari England'),
+        ('vi', 'VN', 'giọng Anh (England)'),
+        ('th', 'TH', 'สำเนียงอังกฤษ (England)'),
+        ('hi', 'IN', 'इंग्लैंड के लहजे'),
+        ('bn', 'BD', 'ইংল্যান্ডের উচ্চারণে'),
+        ('de', 'DE', 'einem Akzent aus England'),
+        ('it', 'IT', 'accento dell\'Inghilterra'),
         ('sw', 'KE', 'lafudhi ya asili ya Kenya'),
+        ('sw', 'KE', 'lafudhi ya Uingereza (England)'),
         ('ht', 'HT', 'kreyòl ayisyen'),
+        ('ht', 'HT', 'aksan Angletè'),
       ];
 
       for (final (lang, country, marker) in regionalMarkers) {

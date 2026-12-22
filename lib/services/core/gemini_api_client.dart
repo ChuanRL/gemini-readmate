@@ -19,6 +19,25 @@ class GeminiApiClient {
   static int _ocrKeyIndex = 0;
   static int _ttsKeyIndex = 0;
 
+  static final Set<String> _modelsWithoutMinimalThinking = {
+    'gemini-4-hydrogen',
+    'gemini-3.8-flash',
+    'gemini-3.7-flash',
+  };
+
+  static bool _lacksMinimalThinking(String modelName) {
+    final lower = modelName.toLowerCase();
+    return _modelsWithoutMinimalThinking.any(
+      (prefix) => lower == prefix || lower.startsWith('$prefix-'),
+    );
+  }
+
+  static bool _isThinkingLevelError(DioException e) {
+    if (e.response?.statusCode != 400) return false;
+    final body = '${e.response?.data ?? ''} ${e.message ?? ''}'.toLowerCase();
+    return body.contains('thinking') || body.contains('minimal');
+  }
+
   static void resetKeyCursors({bool clearModelCache = false}) {
     _ocrKeyIndex = 0;
     _ttsKeyIndex = 0;
@@ -240,6 +259,7 @@ class GeminiApiClient {
     required Map<String, dynamic> data,
     void Function(String)? onLog,
     int? maxRetries,
+    String preferredThinkingLevel = 'LOW',
   }) async {
     return _executeWithKeyRotation(
       topModels: topModels,
@@ -247,17 +267,20 @@ class GeminiApiClient {
       isTts: false,
       onLog: onLog,
       maxRetriesOverride: maxRetries,
+      preferredThinkingLevel: preferredThinkingLevel,
     );
   }
 
   static Future<Response> executeTtsTask({
     required List<String> topModels,
-    required Map<String, dynamic> data,
+    Map<String, dynamic>? data,
+    Map<String, dynamic> Function(String modelName)? dataBuilder,
     void Function(String)? onLog,
   }) async {
     return _executeWithKeyRotation(
       topModels: topModels,
       data: data,
+      dataBuilder: dataBuilder,
       isTts: true,
       onLog: onLog,
     );
@@ -327,11 +350,17 @@ class GeminiApiClient {
 
   static Future<Response> _executeWithKeyRotation({
     required List<String> topModels,
-    required Map<String, dynamic> data,
+    Map<String, dynamic>? data,
+    Map<String, dynamic> Function(String modelName)? dataBuilder,
     required bool isTts,
     void Function(String)? onLog,
     int? maxRetriesOverride,
+    String? preferredThinkingLevel,
   }) async {
+    if (data == null && dataBuilder == null) {
+      throw ArgumentError('Either data or dataBuilder must be provided.');
+    }
+
     final keys = await StorageService.getValidApiKeys();
     if (keys.isEmpty) throw Exception('API_KEYS_EMPTY');
 
@@ -379,51 +408,33 @@ class GeminiApiClient {
         availableModelCount++;
 
         final url = '$baseUrl/models/$modelName:generateContent';
-        
-        // Handle Gemini 3.7+ breaking changes (remove parameters) using ModelSelectorService's 3-part SemVer
-        Map<String, dynamic> requestData = data;
+        final Map<String, dynamic> baseRequestData =
+            dataBuilder != null ? dataBuilder(modelName) : data!;
         final int? semVerKey = ModelSelectorService.resolveSemVerKey(modelName);
-
-        if (semVerKey != null && semVerKey >= 30700) {
-          requestData = Map<String, dynamic>.from(data);
-          final oldConfig = data.containsKey('generationConfig')
-              ? Map<String, dynamic>.from(data['generationConfig'])
-              : <String, dynamic>{};
-          final Map<String, dynamic> cleanConfig = {};
-
-          if (oldConfig.containsKey('responseMimeType')) {
-            cleanConfig['responseMimeType'] = oldConfig['responseMimeType'];
-          }
-          if (oldConfig.containsKey('responseSchema')) {
-            cleanConfig['responseSchema'] = oldConfig['responseSchema'];
-          }
-          // TTS 需要保留 responseModalities 和 speechConfig
-          if (oldConfig.containsKey('responseModalities')) {
-            cleanConfig['responseModalities'] = oldConfig['responseModalities'];
-          }
-          if (oldConfig.containsKey('speechConfig')) {
-            cleanConfig['speechConfig'] = oldConfig['speechConfig'];
-          }
-          // Gemini 3.7+ / 4.0+ 思考型視覺模型預設深度思考過久，鎖定 LOW 避免 2 分鐘超時
-          if (!isTts) {
-            cleanConfig['thinkingConfig'] = {'thinkingLevel': 'LOW'};
-          }
-
-          if (cleanConfig.isNotEmpty) {
-            requestData['generationConfig'] = cleanConfig;
-          }
-        } else if (!isTts && semVerKey != null && semVerKey >= 30600) {
-          requestData = Map<String, dynamic>.from(data);
-          final updatedConfig = data.containsKey('generationConfig')
-              ? Map<String, dynamic>.from(data['generationConfig'])
-              : <String, dynamic>{};
-          updatedConfig['thinkingConfig'] = {'thinkingLevel': 'LOW'};
-          requestData['generationConfig'] = updatedConfig;
-        }
         
+        bool hasFallbackFromMinimal = false;
         int retries = 0;
         int maxRetries = maxRetriesOverride ?? (isTts ? 5 : 1);
         while (retries < maxRetries) {
+          Map<String, dynamic> requestData = baseRequestData;
+          String? sentThinkingLevel;
+
+          // 保留原 generationConfig；僅對非 TTS 且 3.6+ 視覺模型注入 thinkingLevel
+          if (!isTts && semVerKey != null && semVerKey >= 30600) {
+            final String desiredLevel = (preferredThinkingLevel ?? 'LOW').toUpperCase();
+            final String effectiveLevel =
+                (desiredLevel == 'MINIMAL' && _lacksMinimalThinking(modelName))
+                    ? 'LOW'
+                    : desiredLevel;
+            requestData = Map<String, dynamic>.from(baseRequestData);
+            final updatedConfig = baseRequestData.containsKey('generationConfig')
+                ? Map<String, dynamic>.from(baseRequestData['generationConfig'] as Map)
+                : <String, dynamic>{};
+            updatedConfig['thinkingConfig'] = {'thinkingLevel': effectiveLevel};
+            requestData['generationConfig'] = updatedConfig;
+            sentThinkingLevel = effectiveLevel;
+          }
+
           try {
             if (requestCancelToken?.isCancelled ?? false) {
               throw DioException(
@@ -441,6 +452,17 @@ class GeminiApiClient {
             if (_isCancelException(e)) {
               onLog?.call('⏹️ [$modelName] 請求已取消，中止備援輪詢。');
               rethrow;
+            }
+
+            if (!isTts &&
+                sentThinkingLevel == 'MINIMAL' &&
+                !hasFallbackFromMinimal &&
+                e is DioException &&
+                _isThinkingLevelError(e)) {
+              _modelsWithoutMinimalThinking.add(modelName.toLowerCase());
+              hasFallbackFromMinimal = true;
+              onLog?.call('⚠️ [$modelName] 不支援 thinkingLevel=MINIMAL，已記住並改用 LOW 重試一次。');
+              continue; // 降級重試不消耗 maxRetries
             }
 
             final int? statusCode = e is DioException ? e.response?.statusCode : null;
