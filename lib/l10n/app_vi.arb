@@ -1,7 +1,7 @@
 {
   "@@locale": "vi",
   "app_title": "Chú Sloth Cùng Đọc",
-  "camera_preparing": "Chú Sloth đang chuẩn bị nè...",
+  "camera_preparing": "Chú Sloth đang chuẩn bị cho bạn...",
   "camera_communicating": "Đang kết nối với Gemini...",
   "api_key_welcome": "Chào mừng bạn đến với Chú Sloth Cùng Đọc",
   "api_key_instruction": "Lần đầu sử dụng, vui lòng nhập API Key của Google Gemini để kết nối nhé! (Nhấn giữ vào ô nhập để dán)",
@@ -12,15 +12,15 @@
   "api_key_copied": "Đã sao chép liên kết, hãy mở trình duyệt và dán nhé",
   "error_dialog_title": "Đã xảy ra lỗi",
   "error_dialog_ok": "Đồng ý",
-  "error_not_a_book": "Hình như đây không phải là một cuốn sách, bé hãy hướng máy ảnh vào cuốn sách và chụp lại nhé!",
-  "error_no_text": "Không tìm thấy chữ nào rõ ràng hoặc chữ ở quá gần mép ảnh, bé hãy chỉnh lại góc chụp và thử lại nhé!",
+  "error_not_a_book": "Hình như đây không phải là một cuốn sách, bạn hãy hướng máy ảnh vào cuốn sách và chụp lại nhé!",
+  "error_no_text": "Không tìm thấy chữ nào rõ ràng hoặc chữ ở quá gần mép ảnh, bạn hãy chỉnh lại góc chụp và thử lại nhé!",
   "error_fallback": "Không nhận diện được chữ",
   "error_read_failed": "Đọc thất bại",
   "settings_title": "Cài đặt",
   "settings_saved": "Đã lưu cài đặt ✅",
   "settings_prompt_title": "Cài đặt Prompt cá nhân hóa",
-  "settings_prompt_example": "Tiếng Việt được đọc với giọng Việt Nam, tiếng Anh được đọc với giọng Anh (nước Anh), tốc độ đọc là 0.9. Hãy đọc với giọng điệu sinh động, giống như đang kể chuyện.",
-  "settings_prompt_hint": "Bạn có thể thêm lệnh tùy chỉnh tại đây, ví dụ: Tiếng Việt được đọc với giọng Việt Nam...",
+  "settings_prompt_example": "Đọc tiếng Việt bằng giọng Việt Nam tự nhiên và tiếng Anh bằng giọng Anh (England), với tốc độ 0.9. Hãy dùng giọng điệu sinh động, truyền cảm như đang kể chuyện.",
+  "settings_prompt_hint": "Bạn có thể thêm lệnh tùy chỉnh tại đây, ví dụ: Đọc tiếng Việt bằng giọng Việt Nam tự nhiên...",
   "settings_baseurl_title": "Máy chủ tùy chỉnh (Base URL)",
   "settings_baseurl_hint": "Để trống nếu muốn dùng máy chủ chính thức của Google",
   "settings_btn_save": "Lưu cài đặt",
@@ -36,7 +36,7 @@
   "@settings_api_key_hint_backup": {
     "description": "設定頁中，第2到第5個 API Key 輸入框的預設提示文字。請保留 [num] 作為數字替換變數。"
   },
-  "settings_quota_exceeded": "Đã đạt giới hạn hạn mức, vui lòng thay đổi hoặc thêm API Key mới để thử lại",
+  "settings_quota_exceeded": "Đã hết hạn mức sử dụng, vui lòng thay đổi hoặc thêm API Key mới để thử lại",
   "@settings_quota_exceeded": {
     "description": "當所有的 API Key 額度都用完時，顯示給使用者的嚴重錯誤警告。"
   }

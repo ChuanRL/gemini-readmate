@@ -10,17 +10,17 @@
   "api_key_btn_start": "Anza Kusoma",
   "api_key_btn_apply": "Huna Key bado? Nenda Google AI Studio kuipata",
   "api_key_copied": "Kiungo kimenakiliwa! Fungua kivinjari chako na ubandike",
-  "error_dialog_title": "Oi! Kuna Shida",
+  "error_dialog_title": "Lo! Kuna Tatizo",
   "error_dialog_ok": "Sawa",
-  "error_not_a_book": "Hiki kionekani kama kitabu, hebu kilenge vizuri kisha upige picha tena!",
-  "error_no_text": "Hatukuweza kupata maneno yoyote yaliyo wazi, au labda yako karibu sana na pembeni ya picha. Hebu ubadilishe pembe na upige picha tena!",
+  "error_not_a_book": "Hiki hakionekani kama kitabu. Tafadhali kilenge vizuri kisha upige picha tena!",
+  "error_no_text": "Hatukuweza kupata maneno yoyote yaliyo wazi, au labda yako karibu sana na ukingo wa picha. Tafadhali rekebisha mkao wa kamera na upige picha tena!",
   "error_fallback": "Hakuna maandishi yaliyopatikana",
   "error_read_failed": "Imeshindikana kusoma",
   "settings_title": "Mipangilio",
   "settings_saved": "Mipangilio imehifadhiwa ✅",
   "settings_prompt_title": "Mipangilio ya Maagizo ya AI",
-  "settings_prompt_example": "Kiswahili kinasomwa kwa lafudhi ya Kenya, Kiingereza kinasomwa kwa lafudhi ya Uingereza, kasi ya kusoma ni 0.9. Tafadhali soma kwa sauti ya kuchangamka, kama unasimulia hadithi.",
-  "settings_prompt_hint": "Unaweza kuongeza maagizo maalum hapa, kwa mfano: Kiswahili kinasomwa kwa lafudhi ya Kenya...",
+  "settings_prompt_example": "Soma Kiswahili kwa lafudhi ya asili ya Kenya na Kiingereza kwa lafudhi ya Uingereza (England) kwa kasi ya 0.9. Tumia sauti changamfu na yenye mvuto kama unavyosimulia hadithi.",
+  "settings_prompt_hint": "Unaweza kuongeza maagizo maalum hapa, kwa mfano: Soma Kiswahili kwa lafudhi ya asili ya Kenya...",
   "settings_baseurl_title": "Seva Maalum (Base URL)",
   "settings_baseurl_hint": "Acha wazi ili kutumia seva rasmi ya Google",
   "settings_btn_save": "Hifadhi Mipangilio",
@@ -28,7 +28,7 @@
   "@settings_api_keys_title": {
     "description": "設定頁中，API Keys 輸入區塊的標題"
   },
-  "settings_api_key_hint_main": "Ufunguo wa API 1 (Kuu)",
+  "settings_api_key_hint_main": "Ufunguo wa API 1 (wa Msingi)",
   "@settings_api_key_hint_main": {
     "description": "設定頁中，第一個 API Key 輸入框的預設提示文字"
   },
