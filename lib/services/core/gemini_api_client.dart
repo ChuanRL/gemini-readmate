@@ -25,6 +25,12 @@ class GeminiApiClient {
   static int _ocrKeyIndex = 0;
   static int _ttsKeyIndex = 0;
 
+  static const Duration _transientPenaltyDuration = Duration(minutes: 5);
+  static final Map<String, DateTime> _transientPenaltyUntil = {};
+
+  @visibleForTesting
+  static Duration debugTransientRescueDelay = const Duration(milliseconds: 1500);
+
   @visibleForTesting
   static Dio Function({void Function(String)? onLog, Duration receiveTimeout})? debugDioFactory;
 
@@ -33,6 +39,53 @@ class GeminiApiClient {
 
   @visibleForTesting
   static int debugGetKeyIndex(QuotaTrack track) => _getKeyIndex(track);
+
+  @visibleForTesting
+  static void debugResetTransientPenalties() => _transientPenaltyUntil.clear();
+
+  @visibleForTesting
+  static bool debugIsModelPenalized(String modelName) {
+    final now = DateTime.now();
+    _pruneExpiredPenalties(now);
+    final until = _transientPenaltyUntil[modelName.toLowerCase()];
+    return until != null && now.isBefore(until);
+  }
+
+  static void _pruneExpiredPenalties(DateTime now) {
+    _transientPenaltyUntil.removeWhere((_, until) => !now.isBefore(until));
+  }
+
+  static void _penalizeModel(String modelName) {
+    _transientPenaltyUntil[modelName.toLowerCase()] =
+        DateTime.now().add(_transientPenaltyDuration);
+  }
+
+  static void _clearModelPenalty(String modelName) {
+    _transientPenaltyUntil.remove(modelName.toLowerCase());
+  }
+
+  static List<String> _reorderByTransientPenalty(List<String> models) {
+    final now = DateTime.now();
+    _pruneExpiredPenalties(now);
+    final healthy = <String>[];
+    final penalized = <String>[];
+    for (final m in models) {
+      final until = _transientPenaltyUntil[m.toLowerCase()];
+      if (until != null && now.isBefore(until)) {
+        penalized.add(m);
+      } else {
+        healthy.add(m);
+      }
+    }
+    return [...healthy, ...penalized];
+  }
+
+  static bool _isTimeoutException(Object e) {
+    return e is DioException &&
+        (e.type == DioExceptionType.receiveTimeout ||
+            e.type == DioExceptionType.connectionTimeout ||
+            e.type == DioExceptionType.sendTimeout);
+  }
 
   static int _getKeyIndex(QuotaTrack track) {
     switch (track) {
@@ -76,11 +129,21 @@ class GeminiApiClient {
     'gemini-3.7-flash',
   };
 
-  static bool _lacksMinimalThinking(String modelName) {
+  static final Set<String> _modelsWithoutThinkingConfig = {};
+
+  static bool _matchesPrefixSet(String modelName, Set<String> prefixes) {
     final lower = modelName.toLowerCase();
-    return _modelsWithoutMinimalThinking.any(
+    return prefixes.any(
       (prefix) => lower == prefix || lower.startsWith('$prefix-'),
     );
+  }
+
+  static bool _lacksMinimalThinking(String modelName) {
+    return _matchesPrefixSet(modelName, _modelsWithoutMinimalThinking);
+  }
+
+  static bool _lacksThinkingConfig(String modelName) {
+    return _matchesPrefixSet(modelName, _modelsWithoutThinkingConfig);
   }
 
   static bool _isThinkingLevelError(DioException e) {
@@ -100,6 +163,7 @@ class GeminiApiClient {
       _cachedSpeedModel = null;
       _cachedLayoutModel = null;
       _cachedTtsModel = null;
+      _transientPenaltyUntil.clear();
     }
   }
 
@@ -283,26 +347,31 @@ class GeminiApiClient {
     return selected;
   }
 
+  static Future<void> prewarmModels() async {
+    try {
+      await _getRawModels(requestCancelToken: null);
+    } catch (_) {
+      // 背景預熱失敗（如尚未填寫 Key 或離線）靜默略過，不干擾 UI
+    }
+  }
+
   static Future<List<String>> discoverTTSModel({void Function(String)? onLog}) async {
     if (_cachedTtsModel != null) return _cachedTtsModel!;
     final int generation = _modelCacheGeneration;
     try {
       final rawModels = await _getRawModels(onLog: onLog, requestCancelToken: cancelToken);
-      final models = List<dynamic>.from(rawModels);
-      models.add({"name": "models/gemini-3.1-flash-tts-preview", "supportedGenerationMethods": ["generateContent"]});
-      models.add({"name": "models/gemini-2.5-flash-tts", "supportedGenerationMethods": ["generateContent"]});
-      final selected = ModelSelectorService.selectTtsModel(models, onLog: onLog);
+      final selected = ModelSelectorService.selectTtsModel(rawModels, onLog: onLog);
       if (generation == _modelCacheGeneration) {
         _cachedTtsModel = selected;
       }
       return selected;
     } catch (e) {
       if (_isCancelException(e)) rethrow;
-      final fallback = ['gemini-3.1-flash-tts-preview', 'gemini-2.5-flash-tts'];
+      const fallback = ['gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts'];
       if (generation == _modelCacheGeneration) {
-        _cachedTtsModel = fallback;
+        _cachedTtsModel = List<String>.from(fallback);
       }
-      return fallback;
+      return List<String>.from(fallback);
     }
   }
 
@@ -437,6 +506,197 @@ class GeminiApiClient {
   // 核心執行引擎：三軌獨立 Key 輪替 + 模型備援 + RPD 持久化冷卻
   // ═══════════════════════════════════════════════════════════════
 
+  static Future<({Response? response, bool exhaustedOrBlocked})> _tryModelWithThinkingFallback({
+    required Dio dio,
+    required String baseUrl,
+    required String apiKey,
+    required String modelName,
+    required bool isTts,
+    required Map<String, dynamic> baseRequestData,
+    required int maxRetries,
+    required Duration receiveTimeout,
+    required CancelToken? requestCancelToken,
+    String? preferredThinkingLevel,
+    void Function(String)? onLog,
+  }) async {
+    final url = '$baseUrl/models/$modelName:generateContent';
+    final int? semVerKey = ModelSelectorService.resolveSemVerKey(modelName);
+
+    bool hasFallbackFromMinimal = false;
+    bool hasFallbackFromLow = false;
+    bool shouldPenalizeTransient = false;
+    int retries = 0;
+
+    while (retries < maxRetries) {
+      Map<String, dynamic> requestData = baseRequestData;
+      String? sentThinkingLevel;
+
+      // 保留原 generationConfig；僅對非 TTS 且 3.0+ 視覺模型注入 thinkingLevel
+      if (!isTts &&
+          semVerKey != null &&
+          semVerKey >= 30000 &&
+          !_lacksThinkingConfig(modelName)) {
+        final String desiredLevel = (preferredThinkingLevel ?? 'LOW').toUpperCase();
+        final String effectiveLevel =
+            (desiredLevel == 'MINIMAL' && _lacksMinimalThinking(modelName))
+                ? 'LOW'
+                : desiredLevel;
+        requestData = Map<String, dynamic>.from(baseRequestData);
+        final updatedConfig = baseRequestData.containsKey('generationConfig')
+            ? Map<String, dynamic>.from(baseRequestData['generationConfig'] as Map)
+            : <String, dynamic>{};
+        updatedConfig['thinkingConfig'] = {'thinkingLevel': effectiveLevel};
+        requestData['generationConfig'] = updatedConfig;
+        sentThinkingLevel = effectiveLevel;
+      }
+
+      try {
+        if (requestCancelToken?.isCancelled ?? false) {
+          throw DioException(
+            requestOptions: RequestOptions(path: url),
+            type: DioExceptionType.cancel,
+          );
+        }
+        final resp = await dio.post(
+          url,
+          cancelToken: requestCancelToken,
+          data: requestData,
+          options: Options(headers: {'x-goog-api-key': apiKey}),
+        );
+        // 一旦成功回傳 HTTP 200，立即解除 5 分鐘短期降級
+        _clearModelPenalty(modelName);
+        return (response: resp, exhaustedOrBlocked: false);
+      } catch (e) {
+        if (_isCancelException(e)) {
+          onLog?.call('⏹️ [$modelName] 請求已取消，中止備援輪詢。');
+          rethrow;
+        }
+
+        if (!isTts && e is DioException && _isThinkingLevelError(e)) {
+          if (sentThinkingLevel == 'MINIMAL' && !hasFallbackFromMinimal) {
+            _modelsWithoutMinimalThinking.add(modelName.toLowerCase());
+            hasFallbackFromMinimal = true;
+            onLog?.call('⚠️ [$modelName] 不支援 thinkingLevel=MINIMAL，已記住並改用 LOW 重試一次。');
+            continue; // 降級重試不消耗 maxRetries
+          }
+          if (sentThinkingLevel == 'LOW' && !hasFallbackFromLow) {
+            _modelsWithoutThinkingConfig.add(modelName.toLowerCase());
+            hasFallbackFromLow = true;
+            onLog?.call('⚠️ [$modelName] 不支援 thinkingLevel=LOW，已記住並移除 thinkingConfig 重試一次。');
+            continue; // 降級重試不消耗 maxRetries
+          }
+        }
+
+        final int? statusCode = e is DioException ? e.response?.statusCode : null;
+        final bool isServerError = statusCode == 503;
+        final bool isRateLimit = statusCode == 429;
+        final bool isNotFound = statusCode == 404;
+        final bool isTimeout = _isTimeoutException(e);
+
+        if (isNotFound) {
+          onLog?.call('🚫 [$modelName] HTTP 404（端點不存在或已移除），30 天內跳過。');
+          await RpdCacheService.markModelBlocked(apiKey, modelName);
+          return (response: null, exhaustedOrBlocked: true);
+        }
+
+        if (isRateLimit && e is DioException) {
+          final quotaType = _classifyQuotaError(e);
+
+          if (quotaType == 'rpd_zero') {
+            // RPD=0：該模型尚未開放，記錄最新嘗試時間，30 天後重試
+            onLog?.call('🚫 [$modelName] RPD=0，此帳戶目前無法使用此模型，30 天內跳過。');
+            await RpdCacheService.markModelBlocked(apiKey, modelName);
+            return (response: null, exhaustedOrBlocked: true);
+          }
+
+          if (quotaType == 'rpd') {
+            // 真正的 RPD 額滿：記入持久化 cache，3 小時冷卻
+            onLog?.call('⚠️ [$modelName] RPD 每日額度耗盡，進入 3 小時冷卻期。');
+            await RpdCacheService.recordRpd(apiKey, modelName);
+            return (response: null, exhaustedOrBlocked: true);
+          }
+
+          // RPM 或 unknown：暫時性限流
+          if (isTts) {
+            // TTS 免費層僅 3 RPM，絕不因 RPM 429 寫入 5 分鐘降級
+            retries++;
+            if (retries >= maxRetries) {
+              onLog?.call('❌ [$modelName] RPM 重試 $maxRetries 次失敗，切換備位模型。');
+              break;
+            }
+
+            int baseDelayMs = 3000 * pow(2, retries - 1).toInt();
+            if (baseDelayMs > 30000) baseDelayMs = 30000;
+            int jitter = Random().nextInt(1000);
+            int totalDelayMs = baseDelayMs + jitter;
+
+            onLog?.call('⏳ [$modelName] RPM 限流，${totalDelayMs / 1000} 秒後重試 (第 $retries/$maxRetries 次)...');
+            await Future.delayed(Duration(milliseconds: totalDelayMs));
+            if (requestCancelToken?.isCancelled ?? false) {
+              onLog?.call('⏹️ [$modelName] 請求已取消，中止重試。');
+              throw DioException(
+                requestOptions: RequestOptions(path: url),
+                type: DioExceptionType.cancel,
+              );
+            }
+            continue;
+          } else {
+            // 非 TTS：不重試，寫入 5 分鐘短期降級並換模型
+            shouldPenalizeTransient = true;
+            onLog?.call('⏭️ [$modelName] RPM 限流，暫時降級 5 分鐘並切換下一模型。');
+            break;
+          }
+        }
+
+        if (isServerError) {
+          if (isTts) {
+            retries++;
+            if (retries >= maxRetries) {
+              shouldPenalizeTransient = true;
+              onLog?.call('❌ [$modelName] 503 重試 $maxRetries 次失敗，暫時降級 5 分鐘並切換備位模型。');
+              break;
+            }
+
+            int baseDelayMs = 3000 * pow(2, retries - 1).toInt();
+            if (baseDelayMs > 30000) baseDelayMs = 30000;
+            int jitter = Random().nextInt(1000);
+            int totalDelayMs = baseDelayMs + jitter;
+
+            onLog?.call('⏳ [$modelName] 503 擁塞，${totalDelayMs / 1000} 秒後重試 (第 $retries/$maxRetries 次)...');
+            await Future.delayed(Duration(milliseconds: totalDelayMs));
+            if (requestCancelToken?.isCancelled ?? false) {
+              onLog?.call('⏹️ [$modelName] 請求已取消，中止重試。');
+              throw DioException(
+                requestOptions: RequestOptions(path: url),
+                type: DioExceptionType.cancel,
+              );
+            }
+            continue;
+          } else {
+            shouldPenalizeTransient = true;
+            onLog?.call('⏭️ [$modelName] 503 擁塞，暫時降級 5 分鐘並切換下一模型。');
+            break;
+          }
+        }
+
+        if (isTimeout) {
+          shouldPenalizeTransient = true;
+          onLog?.call('⏭️ [$modelName] 請求逾時 (${receiveTimeout.inSeconds}s)，暫時降級 5 分鐘並切換下一模型。');
+          break;
+        }
+
+        // 其他錯誤（網路斷線等）
+        onLog?.call('❌ [$modelName] 異常: $e');
+        break;
+      }
+    }
+
+    if (shouldPenalizeTransient) {
+      _penalizeModel(modelName);
+    }
+    return (response: null, exhaustedOrBlocked: false);
+  }
+
   static Future<Response> _executeWithKeyRotation({
     required QuotaTrack track,
     required List<String> topModels,
@@ -459,8 +719,8 @@ class GeminiApiClient {
 
     final baseUrl = getBaseUrl();
     final CancelToken? requestCancelToken = cancelToken;
-    // 視覺模型遇卡頓應快速切換備援（35秒超時），TTS 語音合成保留較長等待（120秒）
-    final receiveTimeout = isTts ? const Duration(seconds: 120) : const Duration(seconds: 35);
+    // 視覺模型遇卡頓應快速切換備援（20秒超時），TTS 語音合成保留較長等待（120秒）
+    final receiveTimeout = isTts ? const Duration(seconds: 120) : const Duration(seconds: 20);
     final dio = debugDioFactory != null
         ? debugDioFactory!(onLog: onLog, receiveTimeout: receiveTimeout)
         : createDio(onLog: onLog, receiveTimeout: receiveTimeout);
@@ -470,6 +730,9 @@ class GeminiApiClient {
     final int startKeyIndex = ((rawStartIndex % keys.length) + keys.length) % keys.length;
     _setKeyIndex(track, startKeyIndex);
 
+    // 穩定重排：將 5 分鐘降級期內模型移至隊尾（全掛時仍保留兜底）
+    final List<String> orderedModels = _reorderByTransientPenalty(topModels);
+
     bool hadTransientFailure = false;
 
     for (int offset = 0; offset < keys.length; offset++) {
@@ -477,11 +740,11 @@ class GeminiApiClient {
       final apiKey = keys[currentKeyIndex];
       onLog?.call('🔄 [$trackLabel 系統] 正在使用 API Key ${currentKeyIndex + 1} / ${keys.length}');
 
-      int exhaustedOrBlockedOnThisKey = 0; // 追蹤此 Key 回傳 RPD 或 RPD=0 的模型數量
+      int exhaustedOrBlockedOnThisKey = 0; // 追蹤此 Key 回傳 RPD / RPD=0 / 404 的模型數量
       int availableModelCount = 0;         // 追蹤此 Key 有多少可用模型
 
-      for (int i = 0; i < topModels.length; i++) {
-        final modelName = topModels[i];
+      for (int i = 0; i < orderedModels.length; i++) {
+        final modelName = orderedModels[i];
 
         // 檢查持久化冷卻（RPD 3 小時）
         if (RpdCacheService.isModelCoolingDown(apiKey, modelName)) {
@@ -489,170 +752,46 @@ class GeminiApiClient {
           continue;
         }
 
-        // 檢查 RPD=0 冷卻（30 天）
+        // 檢查 RPD=0 / 404 冷卻（30 天）
         if (RpdCacheService.isModelBlocked(apiKey, modelName)) {
-          onLog?.call('⏭️ [$modelName] 尚未開放 (RPD=0，30天冷卻中)，跳過');
+          onLog?.call('⏭️ [$modelName] 暫不開放或無效 (30天冷卻中)，跳過');
           continue;
         }
 
         availableModelCount++;
 
-        final url = '$baseUrl/models/$modelName:generateContent';
         final Map<String, dynamic> baseRequestData =
             dataBuilder != null ? dataBuilder(modelName) : data!;
-        final int? semVerKey = ModelSelectorService.resolveSemVerKey(modelName);
-        
-        bool hasFallbackFromMinimal = false;
-        int retries = 0;
-        int maxRetries = maxRetriesOverride ?? (isTts ? 5 : 1);
-        while (retries < maxRetries) {
-          Map<String, dynamic> requestData = baseRequestData;
-          String? sentThinkingLevel;
+        final int maxRetries = maxRetriesOverride ?? (isTts ? 5 : 1);
 
-          // 保留原 generationConfig；僅對非 TTS 且 3.6+ 視覺模型注入 thinkingLevel
-          if (!isTts && semVerKey != null && semVerKey >= 30600) {
-            final String desiredLevel = (preferredThinkingLevel ?? 'LOW').toUpperCase();
-            final String effectiveLevel =
-                (desiredLevel == 'MINIMAL' && _lacksMinimalThinking(modelName))
-                    ? 'LOW'
-                    : desiredLevel;
-            requestData = Map<String, dynamic>.from(baseRequestData);
-            final updatedConfig = baseRequestData.containsKey('generationConfig')
-                ? Map<String, dynamic>.from(baseRequestData['generationConfig'] as Map)
-                : <String, dynamic>{};
-            updatedConfig['thinkingConfig'] = {'thinkingLevel': effectiveLevel};
-            requestData['generationConfig'] = updatedConfig;
-            sentThinkingLevel = effectiveLevel;
-          }
+        final attempt = await _tryModelWithThinkingFallback(
+          dio: dio,
+          baseUrl: baseUrl,
+          apiKey: apiKey,
+          modelName: modelName,
+          isTts: isTts,
+          baseRequestData: baseRequestData,
+          maxRetries: maxRetries,
+          receiveTimeout: receiveTimeout,
+          requestCancelToken: requestCancelToken,
+          preferredThinkingLevel: preferredThinkingLevel,
+          onLog: onLog,
+        );
 
-          try {
-            if (requestCancelToken?.isCancelled ?? false) {
-              throw DioException(
-                requestOptions: RequestOptions(path: url),
-                type: DioExceptionType.cancel,
-              );
-            }
-            return await dio.post(
-              url,
-              cancelToken: requestCancelToken,
-              data: requestData,
-              options: Options(headers: {'x-goog-api-key': apiKey}),
-            );
-          } catch (e) {
-            if (_isCancelException(e)) {
-              onLog?.call('⏹️ [$modelName] 請求已取消，中止備援輪詢。');
-              rethrow;
-            }
-
-            if (!isTts &&
-                sentThinkingLevel == 'MINIMAL' &&
-                !hasFallbackFromMinimal &&
-                e is DioException &&
-                _isThinkingLevelError(e)) {
-              _modelsWithoutMinimalThinking.add(modelName.toLowerCase());
-              hasFallbackFromMinimal = true;
-              onLog?.call('⚠️ [$modelName] 不支援 thinkingLevel=MINIMAL，已記住並改用 LOW 重試一次。');
-              continue; // 降級重試不消耗 maxRetries
-            }
-
-            final int? statusCode = e is DioException ? e.response?.statusCode : null;
-            final bool isServerError = statusCode == 503;
-            final bool isRateLimit = statusCode == 429;
-            
-            if (isRateLimit && e is DioException) {
-              final quotaType = _classifyQuotaError(e);
-
-              if (quotaType == 'rpd_zero') {
-                // RPD=0：該模型尚未開放，記錄最新嘗試時間，30 天後重試
-                onLog?.call('🚫 [$modelName] RPD=0，此帳戶目前無法使用此模型，30 天內跳過。');
-                await RpdCacheService.markModelBlocked(apiKey, modelName);
-                exhaustedOrBlockedOnThisKey++;
-                break; // 換下一個模型
-              }
-
-              if (quotaType == 'rpd') {
-                // 真正的 RPD 額滿：記入持久化 cache，3 小時冷卻
-                onLog?.call('⚠️ [$modelName] RPD 每日額度耗盡，進入 3 小時冷卻期。');
-                await RpdCacheService.recordRpd(apiKey, modelName);
-                exhaustedOrBlockedOnThisKey++;
-                break; // 換下一個模型
-              }
-
-              // RPM 或 unknown：暫時性限流
-              if (isTts) {
-                // TTS 模型選擇少，值得重試
-                retries++;
-                if (retries >= maxRetries) {
-                  onLog?.call('❌ [$modelName] RPM 重試 $maxRetries 次失敗，切換備位模型。');
-                  break;
-                }
-                
-                int baseDelayMs = 3000 * pow(2, retries - 1).toInt();
-                if (baseDelayMs > 30000) baseDelayMs = 30000;
-                int jitter = Random().nextInt(1000);
-                int totalDelayMs = baseDelayMs + jitter;
-                
-                onLog?.call('⏳ [$modelName] RPM 限流，${totalDelayMs/1000} 秒後重試 (第 $retries/$maxRetries 次)...');
-                await Future.delayed(Duration(milliseconds: totalDelayMs));
-                if (requestCancelToken?.isCancelled ?? false) {
-                  onLog?.call('⏹️ [$modelName] 請求已取消，中止重試。');
-                  throw DioException(
-                    requestOptions: RequestOptions(path: url),
-                    type: DioExceptionType.cancel,
-                  );
-                }
-                continue;
-              } else {
-                // 非 TTS：不重試，直接換模型
-                onLog?.call('⏭️ [$modelName] RPM 限流，直接切換下一模型。');
-                break;
-              }
-            }
-
-            if (isServerError) {
-              if (isTts) {
-                // TTS 遇到 503：值得重試
-                retries++;
-                if (retries >= maxRetries) {
-                  onLog?.call('❌ [$modelName] 503 重試 $maxRetries 次失敗，切換備位模型。');
-                  break;
-                }
-                
-                int baseDelayMs = 3000 * pow(2, retries - 1).toInt();
-                if (baseDelayMs > 30000) baseDelayMs = 30000;
-                int jitter = Random().nextInt(1000);
-                int totalDelayMs = baseDelayMs + jitter;
-                
-                onLog?.call('⏳ [$modelName] 503 擁塞，${totalDelayMs/1000} 秒後重試 (第 $retries/$maxRetries 次)...');
-                await Future.delayed(Duration(milliseconds: totalDelayMs));
-                if (requestCancelToken?.isCancelled ?? false) {
-                  onLog?.call('⏹️ [$modelName] 請求已取消，中止重試。');
-                  throw DioException(
-                    requestOptions: RequestOptions(path: url),
-                    type: DioExceptionType.cancel,
-                  );
-                }
-                continue;
-              } else {
-                // 非 TTS 遇到 503：不重試，直接換模型
-                onLog?.call('⏭️ [$modelName] 503 擁塞，直接切換下一模型。');
-                break;
-              }
-            }
-            
-            // 其他錯誤（網路斷線等）
-            onLog?.call('❌ [$modelName] 異常: $e');
-            break;
-          }
+        if (attempt.response != null) {
+          return attempt.response!;
         }
-        
-        if (i < topModels.length - 1) {
-          onLog?.call('🔄 嘗試使用備援模型 ${topModels[i + 1]}...');
+        if (attempt.exhaustedOrBlocked) {
+          exhaustedOrBlockedOnThisKey++;
+        }
+
+        if (i < orderedModels.length - 1) {
+          onLog?.call('🔄 嘗試使用備援模型 ${orderedModels[i + 1]}...');
         }
       }
-      
+
       // 判定是否應該推進該軌 Key 游標：
-      // 唯有所有可用模型皆已確認 RPD 額滿 / RPD=0 / 冷卻中，才判定此 Key 真正耗盡並推進游標
+      // 唯有所有可用模型皆已確認 RPD 額滿 / RPD=0 / 404 / 冷卻中，才判定此 Key 真正耗盡並推進游標
       final bool keyTrulyExhausted =
           availableModelCount == 0 || exhaustedOrBlockedOnThisKey >= availableModelCount;
       if (keyTrulyExhausted) {
@@ -668,13 +807,58 @@ class GeminiApiClient {
           onLog?.call('🔄 [$trackLabel 游標] 切換至 API Key ${nextKeyIndex + 1}');
         }
       } else if (exhaustedOrBlockedOnThisKey > 0) {
-        // 混合情境（部分模型 RPD/RPD=0 ＋ 部分模型暫時性 503/RPM/斷網）：
+        // 混合情境（部分模型 RPD/RPD=0/404 ＋ 部分模型暫時性 503/RPM/逾時/斷網）：
         // 不推進全域游標，繼續嘗試下一把 Key 救援當次請求
         hadTransientFailure = true;
         onLog?.call('⚠️ [$trackLabel 系統] API Key ${currentKeyIndex + 1} 部分模型額滿且部分暫時不可用，不推進游標，嘗試下一把 Key 救援。');
       } else {
-        // 所有模型都是暫時性失敗（RPM/503），不推進 Key，直接 fail-fast 避免全球 503 時狂打 5 把 Key
-        onLog?.call('❌ [$trackLabel 系統] API Key ${currentKeyIndex + 1} 所有模型暫時不可用 (RPM/503)。');
+        // 所有模型皆為純暫時性失敗：視覺任務先退避 1500ms 對原始清單前 2 個可用模型救援 1 次
+        if (!isTts) {
+          final rescueCandidates = topModels
+              .where((m) =>
+                  !RpdCacheService.isModelCoolingDown(apiKey, m) &&
+                  !RpdCacheService.isModelBlocked(apiKey, m))
+              .take(2)
+              .toList();
+
+          if (rescueCandidates.isNotEmpty) {
+            final delay = debugTransientRescueDelay;
+            onLog?.call('⏳ [$trackLabel 系統] 暫時性錯誤，${delay.inMilliseconds}ms 後對前 ${rescueCandidates.length} 個可用模型進行單次救援...');
+            if (delay > Duration.zero) {
+              await Future.delayed(delay);
+            }
+            if (requestCancelToken?.isCancelled ?? false) {
+              throw DioException(
+                requestOptions: RequestOptions(path: '$baseUrl/models'),
+                type: DioExceptionType.cancel,
+              );
+            }
+
+            for (final rescueModel in rescueCandidates) {
+              final Map<String, dynamic> rescueRequestData =
+                  dataBuilder != null ? dataBuilder(rescueModel) : data!;
+              final attempt = await _tryModelWithThinkingFallback(
+                dio: dio,
+                baseUrl: baseUrl,
+                apiKey: apiKey,
+                modelName: rescueModel,
+                isTts: false,
+                baseRequestData: rescueRequestData,
+                maxRetries: 1,
+                receiveTimeout: receiveTimeout,
+                requestCancelToken: requestCancelToken,
+                preferredThinkingLevel: preferredThinkingLevel,
+                onLog: onLog,
+              );
+              if (attempt.response != null) {
+                return attempt.response!;
+              }
+            }
+          }
+        }
+
+        // 不推進 Key，直接 fail-fast 避免全球 503 時狂打 5 把 Key
+        onLog?.call('❌ [$trackLabel 系統] API Key ${currentKeyIndex + 1} 所有模型暫時不可用 (RPM/503/逾時)。');
         throw Exception('ALL_MODELS_TEMPORARILY_UNAVAILABLE');
       }
     }

@@ -23,6 +23,7 @@ test/*
 !test/rpd_cache_test.dart
 !test/prompt_generator_test.dart
 !test/gemini_quota_test.dart
+!test/ocr_postprocess_test.dart
 lib/main_showcase.dart
 .agents/
 .agent_rules.md

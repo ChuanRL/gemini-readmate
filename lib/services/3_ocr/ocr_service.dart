@@ -1,123 +1,418 @@
 import 'dart:async';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
 
 import '../core/gemini_api_client.dart';
 import '../dto/pipeline_dtos.dart';
 
 class OcrService {
+  static const String _ocrPrompt =
+      'Transcribe all visible text in this image in natural reading order. '
+      'Preserve exact wording, standard punctuation, and plain-text symbols. '
+      'If a character has minor printing smudges or ink defects, infer the intended character from context. '
+      'Output [NO_TEXT] if there is no readable text.';
+
+  static final RegExp _whitespacePattern = RegExp(r'\s+');
+  static final RegExp _punctuationPattern = RegExp(
+    r'''[\s.,!?;:'"()\[\]{}<>~`@#$%^&*\-_+=|\\/:。，、！？；：「」『』（）《》〈〉【】…—─·～．]''',
+  );
+  static final RegExp _consecutiveRepeatPattern = RegExp(r'(.{6,200}?)\1{2,}', dotAll: true);
+  static final RegExp _tailRepeatPattern = RegExp(r'(.{6,200}?)\1+', dotAll: true);
+  static final RegExp _inlineDollarLatexPattern = RegExp(r'\$([^$\n]{1,80})\$');
+  static final RegExp _inlineParenLatexPattern = RegExp(r'\\\(([^\n]{1,80})\\\)');
+  static final RegExp _latexMarkerPattern = RegExp(r'\\[a-zA-Z]+|\\[\s,;!]|\^\{?\\circ\}?');
+  static final RegExp _latexTextUnwrapPattern = RegExp(r'\\(?:text|mathrm)\{([^{}]*)\}');
+  static final RegExp _modelPathPattern = RegExp(r'/models/([^:]+):');
+
+  static const List<(String, String)> _latexSymbolRules = [
+    (r'\^\{\\circ\}', '°'),
+    (r'\^\\circ(?![a-zA-Z])', '°'),
+    (r'\\degree(?![a-zA-Z])', '°'),
+    (r'\\circ(?![a-zA-Z])', '°'),
+    (r'\\approx(?![a-zA-Z])', '≈'),
+    (r'\\times(?![a-zA-Z])', '×'),
+    (r'\\Omega(?![a-zA-Z])', 'Ω'),
+    (r'\\omega(?![a-zA-Z])', 'ω'),
+    (r'\\alpha(?![a-zA-Z])', 'α'),
+    (r'\\beta(?![a-zA-Z])', 'β'),
+    (r'\\gamma(?![a-zA-Z])', 'γ'),
+    (r'\\cdot(?![a-zA-Z])', '·'),
+    (r'\\leq(?![a-zA-Z])', '≤'),
+    (r'\\geq(?![a-zA-Z])', '≥'),
+    (r'\\neq(?![a-zA-Z])', '≠'),
+    (r'\\sim(?![a-zA-Z])', '~'),
+    (r'\\div(?![a-zA-Z])', '÷'),
+    (r'\\pm(?![a-zA-Z])', '±'),
+    (r'\\mu(?![a-zA-Z])', 'μ'),
+    (r'\\le(?![a-zA-Z])', '≤'),
+    (r'\\ge(?![a-zA-Z])', '≥'),
+    (r'\\%', '%'),
+  ];
+
+  /// 完整串接 candidates[0].content.parts 中所有非 thought 的 text 片段
+  @visibleForTesting
+  static ({String text, String? finishReason, int partsCount}) extractCleanText(
+    dynamic responseData,
+  ) {
+    if (responseData is! Map) {
+      throw Exception('Invalid response format');
+    }
+    final candidates = responseData['candidates'] as List<dynamic>?;
+    if (candidates == null || candidates.isEmpty) {
+      throw Exception('No candidates');
+    }
+    final first = candidates[0] as Map<dynamic, dynamic>;
+    final finishReason = first['finishReason']?.toString();
+    final content = first['content'] as Map<dynamic, dynamic>?;
+    final parts = content?['parts'] as List<dynamic>? ?? const [];
+    final buffer = StringBuffer();
+    for (final part in parts) {
+      if (part is! Map) continue;
+      if (part['thought'] == true) continue;
+      final t = part['text'];
+      if (t is String) {
+        buffer.write(t);
+      }
+    }
+    return (
+      text: buffer.toString().trim(),
+      finishReason: finishReason,
+      partsCount: parts.length,
+    );
+  }
+
+  /// 判斷片語是否只是 1–3 字節奏擬聲詞自體重複（如「嗡嗡嗡嗡嗡嗡」、「啦啦啦啦啦啦」）
+  static bool _hasTinyPeriod(String unit) {
+    final runes = unit.runes.toList();
+    final len = runes.length;
+    if (len == 0) return true;
+    for (int p = 1; p <= 3 && p < len; p++) {
+      bool matches = true;
+      for (int i = p; i < len; i++) {
+        if (runes[i] != runes[i % p]) {
+          matches = false;
+          break;
+        }
+      }
+      if (matches) return true;
+    }
+    return false;
+  }
+
+  static bool _isValidLoopUnit(String unit, {int minDistinct = 2}) {
+    final runes = unit.runes.toList();
+    if (runes.length < 6) return false;
+    if (runes.toSet().length < minDistinct) return false;
+    return !_hasTinyPeriod(unit);
+  }
+
+  /// 偵測 OCR 解碼重複死循環（避開童書擬聲疊詞與短韻文）
+  @visibleForTesting
+  static bool hasRepetitionLoop(String text, {String? finishReason}) {
+    if (text.isEmpty) return false;
+    final compact = text.replaceAll(_whitespacePattern, '');
+    if (compact.runes.length < 18 && finishReason != 'MAX_TOKENS') return false;
+
+    // 規則 A：連續重複 >= 3 次（單元 >= 6 字元且非擬聲詞）
+    for (final m in _consecutiveRepeatPattern.allMatches(compact)) {
+      final unit = m.group(1) ?? '';
+      if (_isValidLoopUnit(unit)) return true;
+    }
+
+    // 規則 B：非相鄰高比例重複（交錯 A-B-A-B 迴圈）
+    final compactPlain = compact.replaceAll(_punctuationPattern, '');
+    final plainRunes = compactPlain.runes.toList();
+    if (plainRunes.length >= 48) {
+      const int shingleLen = 12;
+      final counts = <String, int>{};
+      final int totalShingles = plainRunes.length - shingleLen + 1;
+      for (int i = 0; i < totalShingles; i++) {
+        final shingle = String.fromCharCodes(plainRunes.sublist(i, i + shingleLen));
+        if (!_isValidLoopUnit(shingle, minDistinct: 4)) continue;
+        final next = (counts[shingle] ?? 0) + 1;
+        if (next >= 5) return true;
+        counts[shingle] = next;
+      }
+      if (plainRunes.length >= 120 && totalShingles > 0) {
+        final uniqueRatio = counts.length / totalShingles;
+        if (uniqueRatio < 0.45) return true;
+      }
+    }
+
+    // 規則 C：MAX_TOKENS 截斷尾段重複
+    if (finishReason == 'MAX_TOKENS') {
+      final allRunes = compact.runes.toList();
+      final tailRunes = allRunes.length > 400
+          ? allRunes.sublist(allRunes.length - 400)
+          : allRunes;
+      final tail = String.fromCharCodes(tailRunes);
+      for (final m in _tailRepeatPattern.allMatches(tail)) {
+        final unit = m.group(1) ?? '';
+        if (_isValidLoopUnit(unit)) return true;
+      }
+      final tailPlain = tail.replaceAll(_punctuationPattern, '').runes.toList();
+      if (tailPlain.length >= 24) {
+        const int shingleLen = 8;
+        final counts = <String, int>{};
+        for (int i = 0; i <= tailPlain.length - shingleLen; i++) {
+          final shingle = String.fromCharCodes(tailPlain.sublist(i, i + shingleLen));
+          if (!_isValidLoopUnit(shingle, minDistinct: 3)) continue;
+          final next = (counts[shingle] ?? 0) + 1;
+          if (next >= 3) return true;
+          counts[shingle] = next;
+        }
+      }
+    }
+
+    return false;
+  }
+
+  static String _convertLatexSpan(String inner) {
+    String out = inner;
+    // 先轉換符號指令（避免 \text{A} 先剝殼後變成 \muA 導致 \mu 無法匹配）
+    for (final (pattern, replacement) in _latexSymbolRules) {
+      out = out.replaceAll(RegExp(pattern), replacement);
+    }
+    // 剝除 \text{...} / \mathrm{...}（支援一層以上巢狀）
+    for (int i = 0; i < 3; i++) {
+      final next = out.replaceAllMapped(_latexTextUnwrapPattern, (m) => m.group(1) ?? '');
+      if (next == out) break;
+      out = next;
+    }
+    out = out.replaceAll(RegExp(r'\\[\s,;!]'), ' ');
+    out = out.replaceAll('{', '').replaceAll('}', '');
+    out = out.replaceAll(RegExp(r' {2,}'), ' ');
+    return out.trim();
+  }
+
+  /// 輕量 LaTeX 淨化器：僅轉換內含明確 LaTeX 指令的區塊，絕不誤傷貨幣（如 $50、$50 or $100）
+  @visibleForTesting
+  static String sanitizeOcrText(String text) {
+    String replaceIfLatex(Match m) {
+      final inner = m.group(1) ?? '';
+      if (!_latexMarkerPattern.hasMatch(inner)) {
+        return m.group(0)!;
+      }
+      return _convertLatexSpan(inner);
+    }
+
+    var result = text.replaceAllMapped(_inlineDollarLatexPattern, replaceIfLatex);
+    result = result.replaceAllMapped(_inlineParenLatexPattern, replaceIfLatex);
+    return result;
+  }
+
+  static Map<String, dynamic> _buildRequestPayload(String chunkBase64) {
+    return {
+      "contents": [
+        {
+          "role": "user",
+          "parts": [
+            {"inlineData": {"mimeType": "image/jpeg", "data": chunkBase64}},
+            {"text": _ocrPrompt},
+          ]
+        }
+      ],
+      "generationConfig": {
+        "responseMimeType": "text/plain",
+        "maxOutputTokens": 2048,
+      }
+    };
+  }
+
+  static bool _isCancel(Object e) {
+    return e is DioException &&
+        (CancelToken.isCancel(e) || e.type == DioExceptionType.cancel);
+  }
+
+  static String? _extractModelFromResponse(Response response) {
+    return _modelPathPattern.firstMatch(response.requestOptions.path)?.group(1);
+  }
+
   static Stream<Map<String, dynamic>> processCropChunks({
     required CropResult cropResult,
     required List<String> topModels,
+    List<String> rescueModels = const [],
     void Function(String)? onLog,
   }) async* {
     final processedChunks = cropResult.chunkBase64List;
-    onLog?.call('⚙️ [Phase 3] 啟動細部 OCR 提取，共 ${processedChunks.length} 塊 (平行處理)');
-    
-    final String systemInstruction = 
-      'You are a pure Text Extractor.\n\n'
-      '[Rules]\n'
-      '1. Extract the primary formal text.\n'
-      '2. Transcribe the standard wording precisely. Preserve the exact language content.\n'
-      '3. Wrap main titles with {title} tags. Example: {title}Title{title}\n'
-      '4. Output [NO_TEXT] if there is no readable text.\n'
-      '5. Return ONLY the transcribed text directly. Do not use JSON or any other formatting.';
+    final int totalChunks = processedChunks.length;
+    onLog?.call('⚙️ [Phase 3] 啟動細部 OCR 提取，共 $totalChunks 塊 (平行真串流)');
 
     final controller = StreamController<Map<String, dynamic>>();
 
-    Future<void> processChunksParallel() async {
-      List<Future<({Map<String, dynamic>? payload, bool isQuotaExceeded, bool isCancelled})>> futures = [];
+    Future<void> processChunksStreaming() async {
+      final results = List<({
+        List<Map<String, dynamic>> blocks,
+        bool isQuotaExceeded,
+        bool isCancelled,
+      })?>.filled(totalChunks, null);
 
-      for (int i = 0; i < processedChunks.length; i++) {
-        final chunkBase64 = processedChunks[i];
-        
-        // [DEBUG_TOGGLE] 若需確認 OCR 切圖品質，請解除下方註解
-        /*
-        try {
-          final dir = Directory('/storage/emulated/0/Download/noupload');
-          if (!await dir.exists()) {
-            await dir.create(recursive: true);
+      int nextIndexToEmit = 0;
+      int emittedIndex = 0;
+      int quotaExceededCount = 0;
+      bool hasEmittedBlocks = false;
+      bool cancelled = false;
+
+      void drainReady() {
+        while (!cancelled &&
+            nextIndexToEmit < totalChunks &&
+            results[nextIndexToEmit] != null) {
+          final item = results[nextIndexToEmit]!;
+          nextIndexToEmit++;
+          if (item.isCancelled) {
+            cancelled = true;
+            return;
           }
-          final file = File('${dir.path}/ocr_chunk_${DateTime.now().millisecondsSinceEpoch}_$i.jpg');
-          file.writeAsBytes(base64Decode(chunkBase64)).then((_) {
-            onLog?.call('📸 已儲存 OCR 裁剪圖至 ${file.path}');
-          });
-        } catch (e) {
-          onLog?.call('⚠️ 無法儲存裁剪圖: $e');
-        }
-        */
-
-        futures.add(() async {
-          try {
-            final response = await GeminiApiClient.executeVisionTask(
-              track: QuotaTrack.ocr,
-              topModels: topModels,
-              maxRetries: 1, // OCR 不重試，失敗直接換下一個模型，節省兒童等待時間
-              preferredThinkingLevel: 'MINIMAL',
-              data: {
-                "system_instruction": {
-                  "parts": [
-                    {"text": systemInstruction}
-                  ]
-                },
-                "contents": [
-                  {
-                    "role": "user",
-                    "parts": [
-                      {"inlineData": {"mimeType": "image/jpeg", "data": chunkBase64}}
-                    ]
-                  }
-                ],
-                "generationConfig": {
-                  "responseMimeType": "text/plain"
-                }
-              },
-              onLog: onLog
-            );
-
-            final candidates = response.data['candidates'] as List<dynamic>?;
-            if (candidates == null || candidates.isEmpty) throw Exception('No candidates');
-            
-            final chunkText = (candidates[0]['content']['parts'][0]['text'] as String).trim();
-            
-            List<Map<String, dynamic>> chunkBlocks = [];
-            if (chunkText != '[NO_TEXT]' && chunkText.isNotEmpty) {
-              chunkBlocks.add({
-                'block_type': chunkText.contains('{title}') ? 'TITLE' : 'STORY_TEXT',
-                'text': chunkText.replaceAll('{title}', '').trim()
-              });
-              onLog?.call('✅ Chunk ${i + 1} 解析成功');
-            } else {
-              onLog?.call('⚠️ Chunk ${i + 1} 判定為無文字，已略過');
-            }
-            
-            return (
-              payload: <String, dynamic>{
+          if (item.isQuotaExceeded) {
+            quotaExceededCount++;
+            continue;
+          }
+          if (item.blocks.isNotEmpty) {
+            hasEmittedBlocks = true;
+            final currentEmitIdx = emittedIndex++;
+            if (!controller.isClosed) {
+              controller.add({
                 'isBook': true,
-                'blocks': chunkBlocks,
-                'chunkIndex': i,
-                'totalChunks': processedChunks.length
-              },
-              isQuotaExceeded: false,
-              isCancelled: false,
-            );
-          } catch (e) {
-            if (e is DioException &&
-                (CancelToken.isCancel(e) || e.type == DioExceptionType.cancel)) {
-              onLog?.call('⏹️ Chunk ${i + 1} 已取消');
-              return (payload: null, isQuotaExceeded: false, isCancelled: true);
+                'blocks': item.blocks,
+                'chunkIndex': currentEmitIdx,
+                'totalChunks': totalChunks,
+              });
             }
-            final isQuota = e.toString().contains('QUOTA_EXCEEDED');
-            onLog?.call('❌ Chunk ${i + 1} 解析失敗 ($e)');
-            return (payload: null, isQuotaExceeded: isQuota, isCancelled: false);
           }
-        }());
+        }
       }
 
-      onLog?.call('⚡ 已發起 ${futures.length} 個平行 OCR 請求...');
-      final results = await Future.wait(futures);
+      Future<void> runSingleChunk(int i) async {
+        final chunkBase64 = processedChunks[i];
+        final payload = _buildRequestPayload(chunkBase64);
 
-      if (results.any((r) => r.isCancelled)) {
+        try {
+          final response = await GeminiApiClient.executeVisionTask(
+            track: QuotaTrack.ocr,
+            topModels: topModels,
+            maxRetries: 1,
+            preferredThinkingLevel: 'MINIMAL',
+            data: payload,
+            onLog: onLog,
+          );
+
+          var extracted = extractCleanText(response.data);
+          final String? usedModel = _extractModelFromResponse(response);
+          if (extracted.partsCount > 1 ||
+              (extracted.finishReason != null && extracted.finishReason != 'STOP')) {
+            onLog?.call(
+              '🔎 [OCR Chunk ${i + 1}] Model: ${usedModel ?? "unknown"} | '
+              'parts=${extracted.partsCount} | finishReason=${extracted.finishReason}',
+            );
+          }
+
+          String chosenText = extracted.text;
+          bool stillLooping = hasRepetitionLoop(
+            chosenText,
+            finishReason: extracted.finishReason,
+          );
+
+          if (stillLooping) {
+            onLog?.call('⚠️ Chunk ${i + 1} 偵測到重複迴圈，啟動單塊自動救援...');
+            final altLite = topModels
+                .where((m) => m.toLowerCase() != usedModel?.toLowerCase())
+                .toList();
+
+            if (altLite.isNotEmpty) {
+              try {
+                final retryResp = await GeminiApiClient.executeVisionTask(
+                  track: QuotaTrack.ocr,
+                  topModels: altLite,
+                  maxRetries: 1,
+                  preferredThinkingLevel: 'MINIMAL',
+                  data: payload,
+                  onLog: onLog,
+                );
+                final retryExtracted = extractCleanText(retryResp.data);
+                if (!hasRepetitionLoop(
+                  retryExtracted.text,
+                  finishReason: retryExtracted.finishReason,
+                )) {
+                  chosenText = retryExtracted.text;
+                  stillLooping = false;
+                  onLog?.call('✅ Chunk ${i + 1} 由備援 Lite 模型成功救援');
+                }
+              } catch (e) {
+                if (_isCancel(e)) rethrow;
+                onLog?.call('⚠️ Chunk ${i + 1} Lite 救援失敗 ($e)');
+              }
+            }
+
+            if (stillLooping && rescueModels.isNotEmpty) {
+              try {
+                final layoutResp = await GeminiApiClient.executeVisionTask(
+                  track: QuotaTrack.layout,
+                  topModels: rescueModels,
+                  maxRetries: 1,
+                  preferredThinkingLevel: 'LOW',
+                  data: payload,
+                  onLog: onLog,
+                );
+                final layoutExtracted = extractCleanText(layoutResp.data);
+                if (!hasRepetitionLoop(
+                  layoutExtracted.text,
+                  finishReason: layoutExtracted.finishReason,
+                )) {
+                  chosenText = layoutExtracted.text;
+                  stillLooping = false;
+                  onLog?.call('✅ Chunk ${i + 1} 由 Layout 模型成功救援');
+                }
+              } catch (e) {
+                if (_isCancel(e)) rethrow;
+                onLog?.call('⚠️ Chunk ${i + 1} Layout 救援失敗 ($e)');
+              }
+            }
+
+            if (stillLooping) {
+              onLog?.call('⚠️ Chunk ${i + 1} 救援後仍偵測到重複，保留最後可用文字');
+            }
+          }
+
+          final cleanText = sanitizeOcrText(chosenText).trim();
+          final List<Map<String, dynamic>> chunkBlocks = [];
+          if (cleanText.toUpperCase() != '[NO_TEXT]' && cleanText.isNotEmpty) {
+            chunkBlocks.add({
+              'block_type': 'STORY_TEXT',
+              'text': cleanText,
+            });
+            onLog?.call('✅ Chunk ${i + 1} 解析成功');
+          } else {
+            onLog?.call('⚠️ Chunk ${i + 1} 判定為無文字，已略過');
+          }
+
+          results[i] = (
+            blocks: chunkBlocks,
+            isQuotaExceeded: false,
+            isCancelled: false,
+          );
+        } catch (e) {
+          if (_isCancel(e)) {
+            onLog?.call('⏹️ Chunk ${i + 1} 已取消');
+            results[i] = (blocks: const [], isQuotaExceeded: false, isCancelled: true);
+            cancelled = true;
+            return;
+          }
+          final isQuota = e.toString().contains('QUOTA_EXCEEDED');
+          onLog?.call('❌ Chunk ${i + 1} 解析失敗 ($e)');
+          results[i] = (blocks: const [], isQuotaExceeded: isQuota, isCancelled: false);
+        }
+
+        drainReady();
+      }
+
+      final futures = <Future<void>>[
+        for (int i = 0; i < totalChunks; i++) runSingleChunk(i),
+      ];
+      onLog?.call('⚡ 已發起 ${futures.length} 個平行 OCR 請求...');
+      await Future.wait(futures);
+
+      if (cancelled || results.any((r) => r?.isCancelled == true)) {
         onLog?.call('⏹️ OCR 流程已取消，中止推送結果');
         if (!controller.isClosed) {
           await controller.close();
@@ -125,35 +420,22 @@ class OcrService {
         return;
       }
 
-      int quotaExceededCount = 0;
-      bool hasEmittedBlocks = false;
-      
-      // 依順序將結果推入 stream
-      for (final result in results) {
-        if (result.isQuotaExceeded) quotaExceededCount++;
-        final payload = result.payload;
-        if (payload != null && (payload['blocks'] as List).isNotEmpty) {
-          hasEmittedBlocks = true;
-          if (!controller.isClosed) {
-            controller.add(payload);
-          }
-        }
-      }
+      drainReady();
 
       if (!hasEmittedBlocks && quotaExceededCount > 0) {
         if (!controller.isClosed) {
           controller.addError(Exception('QUOTA_EXCEEDED'));
         }
       } else if (quotaExceededCount > 0) {
-        onLog?.call('⚠️ 部分區塊因 API 額度耗盡未能解析 ($quotaExceededCount/${results.length})');
+        onLog?.call('⚠️ 部分區塊因 API 額度耗盡未能解析 ($quotaExceededCount/$totalChunks)');
       }
-      
+
       if (!controller.isClosed) {
         await controller.close();
       }
     }
-    
-    processChunksParallel();
+
+    processChunksStreaming();
 
     yield* controller.stream;
   }

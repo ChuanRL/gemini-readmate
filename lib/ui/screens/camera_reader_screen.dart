@@ -93,6 +93,7 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
   void initState() {
     super.initState();
     _initAppInfo();
+    unawaited(GeminiService.prewarmModels());
     _initCameraWithPermission();
     _initAudioPlayer();
     

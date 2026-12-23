@@ -9,8 +9,13 @@ import '1_rotation/rotation_service.dart';
 import '2_crop/crop_service.dart';
 import '3_ocr/ocr_service.dart';
 import '4_tts/tts_service.dart';
+import 'dto/pipeline_dtos.dart';
 
 class GeminiService {
+  static Future<void> prewarmModels() {
+    return GeminiApiClient.prewarmModels();
+  }
+
   static Stream<Map<String, dynamic>> extractTextFromImageStream({
     required String imagePath,
     void Function(String)? onLog,
@@ -24,22 +29,32 @@ class GeminiService {
       // 統一讀取點：避免多次讀取硬碟造成 I/O 延遲
       final Uint8List imageBytes = await File(imagePath).readAsBytes();
 
-      final rotationResult = await RotationService.detectRotation(
-        imageBytes: imageBytes,
-        topModels: layoutModels,
-        onLog: onLog,
-      );
+      final PageImageWorker imageWorker = PageImageWorker();
+      final CropResult cropResult;
+      try {
+        final rotationResult = await RotationService.detectRotation(
+          imageBytes: imageBytes,
+          topModels: layoutModels,
+          worker: imageWorker,
+          onLog: onLog,
+        );
 
-      final cropResult = await CropService.performLayoutAndCrop(
-        imageBytes: imageBytes,
-        rotationResult: rotationResult,
-        topModels: layoutModels,
-        onLog: onLog,
-      );
+        cropResult = await CropService.performLayoutAndCrop(
+          imageBytes: imageBytes,
+          rotationResult: rotationResult,
+          topModels: layoutModels,
+          worker: imageWorker,
+          onLog: onLog,
+        );
+      } finally {
+        // Phase 2.5 完成或中途異常／取消，立即釋放高解析度點陣圖記憶體
+        await imageWorker.dispose();
+      }
 
       yield* OcrService.processCropChunks(
         cropResult: cropResult,
         topModels: speedModels,
+        rescueModels: layoutModels,
         onLog: onLog,
       );
 

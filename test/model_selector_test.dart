@@ -30,7 +30,51 @@ void main() {
   });
 
   group('ModelSelectorService vision selection', () {
-    test('includes gemini-helium variants, excludes gemini-4-helium, and excludes lite when standard flash exists', () {
+    test('prunes <3.0, latest, deprecated routed aliases, and GA-covered previews to 9 clean buckets', () {
+      final rawModels = [
+        _model('models/gemini-helium'),
+        _model('models/gemini-4-hydrogen'),
+        _model('models/gemini-3.8-flash'),
+        _model('models/gemini-3.7-flash'),
+        _model('models/gemini-3.7-flash-preview'),
+        _model('models/gemini-3.6-flash'),
+        _model('models/gemini-3.5-flash'),
+        _model('models/gemini-3-flash-preview'),
+        _model('models/gemini-2.5-flash'),
+        _model('models/gemini-flash-latest'),
+        _model('models/gemini-3.5-flash-lite'),
+        _model('models/gemini-3.1-flash-lite'),
+        _model('models/gemini-3.1-flash-lite-preview'),
+        _model('models/gemini-2.5-flash-lite'),
+        _model('models/gemini-flash-lite-latest'),
+        _model('models/gemini-4-helium'),
+        _model('models/gemini-3.8-flash-tts'),
+        _model('models/gemini-3.8-flash-lite-tts'),
+        _model('models/gemini-3.1-flash-tts-preview'),
+        _model('models/gemini-2.5-flash-preview-tts'),
+        _model('models/gemini-2.5-flash-tts'),
+      ];
+
+      final layout = ModelSelectorService.selectLayoutModel(rawModels, validKeyCount: 1);
+      final speed = ModelSelectorService.selectSpeedModel(rawModels, validKeyCount: 1);
+      final tts = ModelSelectorService.selectTtsModel(rawModels);
+
+      expect(layout, [
+        'gemini-helium',
+        'gemini-4-hydrogen',
+        'gemini-3.8-flash',
+        'gemini-3.6-flash',
+        'gemini-3-flash-preview',
+      ]);
+      expect(speed, [
+        'gemini-3.5-flash-lite',
+        'gemini-3.1-flash-lite',
+      ]);
+      expect(tts, hasLength(2));
+      expect(tts, containsAll(['gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts']));
+    });
+
+    test('includes gemini-helium and gemini-4-hydrogen, filters GA-covered previews and excludes gemini-4-helium', () {
       final models = [
         _model('models/gemini-helium'),
         _model('models/gemini-helium-preview'),
@@ -43,30 +87,30 @@ void main() {
 
       final layout = ModelSelectorService.selectLayoutModel(models, validKeyCount: 1);
 
-      expect(layout, containsAll([
-        'gemini-helium',
-        'gemini-helium-preview',
-        'gemini-4-hydrogen',
-        'gemini-4-hydrogen-preview',
-      ]));
+      expect(layout, ['gemini-helium', 'gemini-4-hydrogen']);
+      expect(layout, isNot(contains('gemini-helium-preview')));
+      expect(layout, isNot(contains('gemini-4-hydrogen-preview')));
       expect(layout, isNot(contains('gemini-helium-lite')));
       expect(layout, isNot(contains('gemini-4-helium')));
       expect(layout, isNot(contains('gemini-4-helium-preview')));
-
-      expect(layout.indexOf('gemini-helium'), lessThan(layout.indexOf('gemini-helium-preview')));
-      expect(layout.indexOf('gemini-helium-preview'), lessThan(layout.indexOf('gemini-4-hydrogen')));
-      expect(layout.indexOf('gemini-4-hydrogen'), lessThan(layout.indexOf('gemini-4-hydrogen-preview')));
     });
 
-    test('falls back to lite flash in selectLayoutModel only when no standard flash exists', () {
+    test('keeps preview when no GA exists and falls back to lite in layout only when no standard flash exists', () {
       final liteOnlyModels = [
         _model('models/gemini-3.5-flash-lite'),
         _model('models/gemini-helium-lite'),
       ];
 
       final layout = ModelSelectorService.selectLayoutModel(liteOnlyModels, validKeyCount: 1);
-
       expect(layout, ['gemini-helium-lite', 'gemini-3.5-flash-lite']);
+
+      final noGaPreview = [
+        _model('models/gemini-4-hydrogen-preview'),
+      ];
+      expect(
+        ModelSelectorService.selectLayoutModel(noGaPreview, validKeyCount: 1),
+        ['gemini-4-hydrogen-preview'],
+      );
     });
 
     test('orders 4.1.0 above 4.0.10 and 4.0.2-preview above 4.0.0 without overflow', () {
@@ -89,7 +133,7 @@ void main() {
       ]);
     });
 
-    test('keeps gemini-10-flash and gemini-2.5-flash while dropping 1.5 and 2.0', () {
+    test('keeps gemini-10-flash while dropping 1.5, 2.0 and 2.5', () {
       final models = [
         _model('models/gemini-1.5-flash'),
         _model('models/gemini-2.0-flash'),
@@ -100,11 +144,11 @@ void main() {
 
       final layout = ModelSelectorService.selectLayoutModel(models, validKeyCount: 1);
 
-      expect(layout, ['gemini-10-flash', 'gemini-2.5-flash']);
+      expect(layout, ['gemini-10-flash']);
     });
 
-    test('Speed prefers flash-lite and demotes top two non-lite flash versions including 10.x', () {
-      final models = [
+    test('Speed strictly limits to flash-lite when available and falls back to standard flash only if none exist', () {
+      final mixed = [
         _model('models/gemini-10-flash'),
         _model('models/gemini-4.0.5-flash'),
         _model('models/gemini-3.6-flash'),
@@ -112,20 +156,28 @@ void main() {
         _model('models/gemini-helium-lite'),
       ];
 
-      final speed = ModelSelectorService.selectSpeedModel(models, validKeyCount: 1);
+      expect(
+        ModelSelectorService.selectSpeedModel(mixed, validKeyCount: 1),
+        ['gemini-helium-lite', 'gemini-3.5-flash-lite'],
+      );
 
-      expect(speed.first, 'gemini-helium-lite');
-      expect(speed.indexOf('gemini-3.5-flash-lite'), lessThan(speed.indexOf('gemini-3.6-flash')));
-      expect(speed.indexOf('gemini-3.6-flash'), lessThan(speed.indexOf('gemini-10-flash')));
-      expect(speed.indexOf('gemini-3.6-flash'), lessThan(speed.indexOf('gemini-4.0.5-flash')));
+      final standardOnly = [
+        _model('models/gemini-3.8-flash'),
+        _model('models/gemini-3.6-flash'),
+      ];
+      expect(
+        ModelSelectorService.selectSpeedModel(standardOnly, validKeyCount: 1),
+        ['gemini-3.8-flash', 'gemini-3.6-flash'],
+      );
     });
   });
 
   group('ModelSelectorService.selectTtsModel', () {
-    test('uses 3-part SemVer ordering and filters pro, legacy and non-generateContent models', () {
+    test('prefers >= 3.8 TTS, filters pro/legacy/GA-covered preview and falls back to 3.0-3.7 only when no >= 3.8 exists', () {
       final models = [
         _model('models/gemini-3.10-flash-tts'),
         _model('models/gemini-3.8-flash-tts'),
+        _model('models/gemini-3.8-flash-tts-preview'),
         _model('models/gemini-3.1-flash-tts-preview'),
         _model('models/gemini-3.8-pro-tts'),
         _model('models/gemini-2.5-flash-tts'),
@@ -134,13 +186,17 @@ void main() {
         _model('models/gemini-4.0-flash-tts', methods: const ['countTokens']),
       ];
 
-      final tts = ModelSelectorService.selectTtsModel(models);
-
-      expect(tts, [
+      expect(ModelSelectorService.selectTtsModel(models), [
         'gemini-3.10-flash-tts',
         'gemini-3.8-flash-tts',
+      ]);
+
+      final legacy3xOnly = [
+        _model('models/gemini-3.1-flash-tts-preview'),
+        _model('models/gemini-2.5-flash-tts'),
+      ];
+      expect(ModelSelectorService.selectTtsModel(legacy3xOnly), [
         'gemini-3.1-flash-tts-preview',
-        'gemini-2.5-flash-tts',
       ]);
     });
   });

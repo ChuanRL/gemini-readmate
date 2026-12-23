@@ -91,11 +91,15 @@ void main() {
     await RpdCacheService.init();
     GeminiApiClient.resetCancelToken();
     GeminiApiClient.resetKeyCursors(clearModelCache: true);
+    GeminiApiClient.debugResetTransientPenalties();
+    GeminiApiClient.debugTransientRescueDelay = Duration.zero;
   });
 
   tearDown(() {
     GeminiApiClient.debugDioFactory = null;
     GeminiApiClient.debugKeysProvider = null;
+    GeminiApiClient.debugResetTransientPenalties();
+    GeminiApiClient.debugTransientRescueDelay = const Duration(milliseconds: 1500);
     GeminiApiClient.resetKeyCursors(clearModelCache: true);
     RpdCacheService.resetForTest();
   });
@@ -316,24 +320,179 @@ void main() {
       expect(RpdCacheService.isModelCoolingDown('key-1', 'model-a'), isTrue);
     });
 
-    test('Pure transient 503 on Key 1 fails fast without calling Key 2', () async {
+    test('Pure transient 503 on Key 1 rescues top 2 models once on Key 1 and never calls Key 2', () async {
       final calledKeys = <String>[];
+      final calledModels = <String>[];
       installStub((apiKey, modelName, _) {
         calledKeys.add(apiKey);
+        calledModels.add(modelName);
         return (statusCode: 503, body: _serviceUnavailableBody());
       });
 
       await expectLater(
         GeminiApiClient.executeVisionTask(
           track: QuotaTrack.layout,
-          topModels: ['model-a', 'model-b'],
+          topModels: ['model-a', 'model-b', 'model-c'],
           data: {'contents': []},
         ),
         throwsA(predicate((e) => e.toString().contains('ALL_MODELS_TEMPORARILY_UNAVAILABLE'))),
       );
 
       expect(calledKeys, everyElement('key-1'));
+      expect(calledModels, ['model-a', 'model-b', 'model-c', 'model-a', 'model-b']);
       expect(GeminiApiClient.debugGetKeyIndex(QuotaTrack.layout), 0);
+      expect(GeminiApiClient.debugIsModelPenalized('model-a'), isTrue);
+      expect(RpdCacheService.isModelCoolingDown('key-1', 'model-a'), isFalse);
+    });
+
+    test('Pure transient 503 rescue succeeds on second pass and clears 5m penalty', () async {
+      int attempts = 0;
+      installStub((apiKey, modelName, _) {
+        attempts++;
+        if (attempts <= 3) {
+          return (statusCode: 503, body: _serviceUnavailableBody());
+        }
+        return (statusCode: 200, body: _okBody());
+      });
+
+      final resp = await GeminiApiClient.executeVisionTask(
+        track: QuotaTrack.layout,
+        topModels: ['model-a', 'model-b', 'model-c'],
+        data: {'contents': []},
+      );
+
+      expect(resp.statusCode, 200);
+      expect(attempts, 4);
+      expect(GeminiApiClient.debugIsModelPenalized('model-a'), isFalse);
+      expect(GeminiApiClient.debugIsModelPenalized('model-b'), isTrue);
+    });
+
+    test('5m circuit breaker reorders penalized model to tail without RPD cooldown or cursor advance', () async {
+      final order = <String>[];
+      installStub((apiKey, modelName, _) {
+        order.add(modelName);
+        if (order.length == 1 && modelName == 'model-a') {
+          return (statusCode: 503, body: _serviceUnavailableBody());
+        }
+        return (statusCode: 200, body: _okBody());
+      });
+
+      await GeminiApiClient.executeVisionTask(
+        track: QuotaTrack.layout,
+        topModels: ['model-a', 'model-b'],
+        data: {'contents': []},
+      );
+      expect(GeminiApiClient.debugIsModelPenalized('model-a'), isTrue);
+      expect(RpdCacheService.isModelCoolingDown('key-1', 'model-a'), isFalse);
+      expect(GeminiApiClient.debugGetKeyIndex(QuotaTrack.layout), 0);
+
+      order.clear();
+      await GeminiApiClient.executeVisionTask(
+        track: QuotaTrack.layout,
+        topModels: ['model-a', 'model-b'],
+        data: {'contents': []},
+      );
+      expect(order, ['model-b']);
+    });
+
+    test('HTTP 404 blocks model for 30 days and skips it on subsequent calls', () async {
+      final called = <String>[];
+      installStub((apiKey, modelName, _) {
+        called.add(modelName);
+        if (modelName == 'dead-model') {
+          return (
+            statusCode: 404,
+            body: {'error': {'code': 404, 'message': 'Model not found'}},
+          );
+        }
+        return (statusCode: 200, body: _okBody());
+      });
+
+      final resp = await GeminiApiClient.executeVisionTask(
+        track: QuotaTrack.layout,
+        topModels: ['dead-model', 'live-model'],
+        data: {'contents': []},
+      );
+      expect(resp.statusCode, 200);
+      expect(RpdCacheService.isModelBlocked('key-1', 'dead-model'), isTrue);
+      expect(GeminiApiClient.debugIsModelPenalized('dead-model'), isFalse);
+
+      called.clear();
+      await GeminiApiClient.executeVisionTask(
+        track: QuotaTrack.layout,
+        topModels: ['dead-model', 'live-model'],
+        data: {'contents': []},
+      );
+      expect(called, ['live-model']);
+    });
+
+    test('Injects thinkingLevel on 3.0+ and downgrades MINIMAL -> LOW -> none on HTTP 400 thinking error', () async {
+      final sentLevels = <String?>[];
+      installStub((apiKey, modelName, options) {
+        final cfg = (options.data as Map)['generationConfig'] as Map?;
+        final level = (cfg?['thinkingConfig'] as Map?)?['thinkingLevel'] as String?;
+        sentLevels.add(level);
+        if (level != null) {
+          return (
+            statusCode: 400,
+            body: {'error': {'code': 400, 'message': 'Unsupported thinking level: $level'}},
+          );
+        }
+        return (statusCode: 200, body: _okBody());
+      });
+
+      final resp = await GeminiApiClient.executeVisionTask(
+        track: QuotaTrack.ocr,
+        topModels: ['gemini-3.0-test-fallback'],
+        preferredThinkingLevel: 'MINIMAL',
+        data: {'contents': []},
+      );
+
+      expect(resp.statusCode, 200);
+      expect(sentLevels, ['MINIMAL', 'LOW', null]);
+
+      sentLevels.clear();
+      await GeminiApiClient.executeVisionTask(
+        track: QuotaTrack.ocr,
+        topModels: ['gemini-3.0-test-fallback'],
+        preferredThinkingLevel: 'MINIMAL',
+        data: {'contents': []},
+      );
+      expect(sentLevels, [null]);
+    });
+
+    test('TTS RPM 429 retry does NOT trigger 5m transient penalty', () async {
+      int calls = 0;
+      installStub((apiKey, modelName, _) {
+        calls++;
+        if (calls == 1) {
+          return (
+            statusCode: 429,
+            body: {
+              'error': {
+                'code': 429,
+                'message': 'Rate limit exceeded',
+                'details': [
+                  {
+                    'violations': [
+                      {'quotaId': 'RequestsPerMinutePerProject', 'quotaValue': '3'},
+                    ],
+                  },
+                ],
+              },
+            },
+          );
+        }
+        return (statusCode: 200, body: _okBody());
+      });
+
+      final resp = await GeminiApiClient.executeTtsTask(
+        topModels: ['gemini-3.8-flash-tts'],
+        dataBuilder: (_) => {'contents': []},
+      );
+      expect(resp.statusCode, 200);
+      expect(calls, 2);
+      expect(GeminiApiClient.debugIsModelPenalized('gemini-3.8-flash-tts'), isFalse);
     });
 
     test('Throws QUOTA_EXCEEDED only when all keys and models are exhausted/blocked/cooling down', () async {
