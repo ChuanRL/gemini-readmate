@@ -200,7 +200,9 @@ class AudioSentenceAligner {
     final p75 = sorted[(sorted.length * 0.75).floor().clamp(0, sorted.length - 1)];
     if (p75 < 0.015) return const [];
 
-    final silenceThresh = max(0.004, max(p10 * 2.2, min(p75 * 0.16, 0.035)));
+    final rawThresh = max(p10 * 2.2, p75 * 0.16);
+    final upperThresh = max(0.004, min(0.035, p75 * 0.25));
+    final silenceThresh = rawThresh.clamp(0.004, upperThresh);
 
     final intervals = <_SilenceInterval>[];
     int? runStart;
