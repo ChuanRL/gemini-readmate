@@ -124,4 +124,46 @@ void main() {
     expect(prefs.getString('rpd_cooldowns_v1'), isNot(contains(apiKey)));
     expect(prefs.getString('rpd_blocked_models_v2'), isNot(contains(apiKey)));
   });
+
+  test('re-records latest UTC timestamp and re-enters 3h cooldown after prior cooldown expires', () async {
+    const apiKey = 'REHIT_AFTER_COOLDOWN_KEY';
+    final fourHoursAgo = DateTime.now().toUtc().subtract(const Duration(hours: 4));
+    final fourHoursAgoIso = fourHoursAgo.toIso8601String();
+
+    SharedPreferences.setMockInitialValues({
+      'rpd_cooldowns_v1': jsonEncode({'$apiKey:gemini-3.8-flash': fourHoursAgoIso}),
+    });
+
+    await RpdCacheService.init();
+
+    // 滿 3 小時（4 小時前）自動解除冷卻
+    expect(RpdCacheService.isModelCoolingDown(apiKey, 'gemini-3.8-flash'), isFalse);
+
+    // 再次回傳 RPD 時寫入最新 UTC 時間戳並重新進入 3 小時冷卻
+    await RpdCacheService.recordRpd(apiKey, 'gemini-3.8-flash');
+    expect(RpdCacheService.isModelCoolingDown(apiKey, 'gemini-3.8-flash'), isTrue);
+
+    final prefs = await SharedPreferences.getInstance();
+    final cooldownsAfter = jsonDecode(prefs.getString('rpd_cooldowns_v1')!) as Map<String, dynamic>;
+    expect(cooldownsAfter.length, 1);
+    final updatedTime = DateTime.parse(cooldownsAfter.values.first as String);
+    expect(updatedTime.isAfter(fourHoursAgo), isTrue);
+    expect(prefs.getString('rpd_cooldowns_v1'), isNot(contains(apiKey)));
+  });
+
+  test('removes corrupted cooldown timestamp entries in isModelCoolingDown', () async {
+    const apiKey = 'CORRUPT_COOLDOWN_KEY';
+    SharedPreferences.setMockInitialValues({
+      'rpd_cooldowns_v1': jsonEncode({'$apiKey:broken-model': 'not-a-valid-iso-date'}),
+    });
+
+    await RpdCacheService.init();
+
+    expect(RpdCacheService.isModelCoolingDown(apiKey, 'broken-model'), isFalse);
+    await Future<void>.delayed(Duration.zero);
+
+    final prefs = await SharedPreferences.getInstance();
+    final persisted = jsonDecode(prefs.getString('rpd_cooldowns_v1')!) as Map<String, dynamic>;
+    expect(persisted, isEmpty);
+  });
 }

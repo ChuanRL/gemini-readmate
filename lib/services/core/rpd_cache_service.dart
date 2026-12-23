@@ -246,7 +246,12 @@ class RpdCacheService {
     if (timeStr == null) return false;
 
     final firstHit = DateTime.tryParse(timeStr);
-    if (firstHit == null) return false;
+    if (firstHit == null) {
+      // 無法解析時間，移除無效記錄（對齊 isModelBlocked）
+      _cooldowns.remove(key);
+      _saveCooldownsToDisk();
+      return false;
+    }
 
     final elapsed = DateTime.now().toUtc().difference(firstHit);
     if (elapsed.inHours >= 3) {

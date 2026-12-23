@@ -1,8 +1,13 @@
+import 'dart:convert';
 import 'dart:math';
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
 import '../storage_service.dart';
 import '../model_selector_service.dart';
 import 'rpd_cache_service.dart';
+
+/// 三軌獨立 API Key 游標，避免某一軌額滿拖累其他軌道
+enum QuotaTrack { layout, ocr, tts }
 
 class GeminiApiClient {
   static const String defaultBaseUrl = 'https://generativelanguage.googleapis.com/v1beta';
@@ -16,8 +21,54 @@ class GeminiApiClient {
   static List<String>? _cachedTtsModel;
   static CancelToken? cancelToken;
   
+  static int _layoutKeyIndex = 0;
   static int _ocrKeyIndex = 0;
   static int _ttsKeyIndex = 0;
+
+  @visibleForTesting
+  static Dio Function({void Function(String)? onLog, Duration receiveTimeout})? debugDioFactory;
+
+  @visibleForTesting
+  static Future<List<String>> Function()? debugKeysProvider;
+
+  @visibleForTesting
+  static int debugGetKeyIndex(QuotaTrack track) => _getKeyIndex(track);
+
+  static int _getKeyIndex(QuotaTrack track) {
+    switch (track) {
+      case QuotaTrack.layout:
+        return _layoutKeyIndex;
+      case QuotaTrack.ocr:
+        return _ocrKeyIndex;
+      case QuotaTrack.tts:
+        return _ttsKeyIndex;
+    }
+  }
+
+  static void _setKeyIndex(QuotaTrack track, int value) {
+    switch (track) {
+      case QuotaTrack.layout:
+        _layoutKeyIndex = value;
+        break;
+      case QuotaTrack.ocr:
+        _ocrKeyIndex = value;
+        break;
+      case QuotaTrack.tts:
+        _ttsKeyIndex = value;
+        break;
+    }
+  }
+
+  static String _trackLabel(QuotaTrack track) {
+    switch (track) {
+      case QuotaTrack.layout:
+        return 'LAYOUT';
+      case QuotaTrack.ocr:
+        return 'OCR';
+      case QuotaTrack.tts:
+        return 'TTS';
+    }
+  }
 
   static final Set<String> _modelsWithoutMinimalThinking = {
     'gemini-4-hydrogen',
@@ -39,6 +90,7 @@ class GeminiApiClient {
   }
 
   static void resetKeyCursors({bool clearModelCache = false}) {
+    _layoutKeyIndex = 0;
     _ocrKeyIndex = 0;
     _ttsKeyIndex = 0;
     if (clearModelCache) {
@@ -255,6 +307,7 @@ class GeminiApiClient {
   }
 
   static Future<Response> executeVisionTask({
+    required QuotaTrack track,
     required List<String> topModels,
     required Map<String, dynamic> data,
     void Function(String)? onLog,
@@ -262,9 +315,9 @@ class GeminiApiClient {
     String preferredThinkingLevel = 'LOW',
   }) async {
     return _executeWithKeyRotation(
+      track: track,
       topModels: topModels,
       data: data,
-      isTts: false,
       onLog: onLog,
       maxRetriesOverride: maxRetries,
       preferredThinkingLevel: preferredThinkingLevel,
@@ -278,10 +331,10 @@ class GeminiApiClient {
     void Function(String)? onLog,
   }) async {
     return _executeWithKeyRotation(
+      track: QuotaTrack.tts,
       topModels: topModels,
       data: data,
       dataBuilder: dataBuilder,
-      isTts: true,
       onLog: onLog,
     );
   }
@@ -290,69 +343,105 @@ class GeminiApiClient {
   // 解析 429 錯誤，精確區分 RPD / RPM / RPD=0
   // ═══════════════════════════════════════════════════════════════
 
-  /// 解析 429 錯誤回傳的 quotaId，判定是 RPD、RPM 還是 RPD=0
-  /// 回傳: 'rpd' | 'rpd_zero' | 'rpm' | 'unknown'
-  static String _classifyQuotaError(DioException e) {
+  static final RegExp _limitZeroPattern = RegExp(r'\blimit\s*:\s*0(?![.\d])');
+
+  /// 解析 429 回應內容（支援 Map 或 JSON String），掃描所有 violations 後判定。
+  /// 優先權：'rpd_zero' > 'rpd' > 'rpm'（完全依據 API 回傳，不寫死任何免費層數值）。
+  @visibleForTesting
+  static String classifyQuotaErrorData(dynamic responseData) {
     try {
-      if (e.response?.data is Map) {
-        final errorData = e.response!.data['error'] as Map<String, dynamic>?;
-        if (errorData == null) return 'unknown';
+      dynamic parsed = responseData;
+      if (parsed is String) {
+        if (parsed.trim().isEmpty) return 'unknown';
+        parsed = jsonDecode(parsed);
+      }
+      if (parsed is! Map) return 'unknown';
 
-        final details = errorData['details'] as List<dynamic>?;
-        final message = (errorData['message'] ?? '').toString().toLowerCase();
+      final errorData = parsed['error'];
+      if (errorData is! Map) return 'unknown';
 
-        if (details != null) {
-          for (var detail in details) {
-            if (detail is Map<String, dynamic>) {
-              final violations = detail['violations'] as List<dynamic>?;
-              if (violations != null) {
-                for (var v in violations) {
-                  if (v is Map<String, dynamic>) {
-                    final quotaId = (v['quotaId'] ?? '').toString();
-                    if (quotaId.toLowerCase().contains('perday')) {
-                      // 確認是否為 RPD=0（limit: 0）
-                      if (message.contains('limit: 0') || message.contains('limit:0')) {
-                        return 'rpd_zero';
-                      }
-                      return 'rpd';
-                    }
-                    if (quotaId.toLowerCase().contains('perminute')) {
-                      return 'rpm';
-                    }
-                  }
-                }
-              }
+      final message = (errorData['message'] ?? '').toString().toLowerCase();
+      final bool messageHasZero = _limitZeroPattern.hasMatch(message);
+
+      bool hasDaily = false;
+      bool hasMinute = false;
+      bool hasZeroQuota = false;
+
+      final details = errorData['details'];
+      if (details is List) {
+        for (final detail in details) {
+          if (detail is! Map) continue;
+          final violations = detail['violations'];
+          if (violations is! List) continue;
+          for (final v in violations) {
+            if (v is! Map) continue;
+            final combined =
+                '${v['quotaId'] ?? ''} ${v['quotaMetric'] ?? ''} ${v['description'] ?? ''}'
+                    .toLowerCase();
+            if (combined.contains('perday') ||
+                combined.contains('per_day') ||
+                combined.contains('per day') ||
+                combined.contains('daily')) {
+              hasDaily = true;
+            }
+            if (combined.contains('perminute') ||
+                combined.contains('per_minute') ||
+                combined.contains('per minute')) {
+              hasMinute = true;
+            }
+            if (v['quotaValue']?.toString().trim() == '0') {
+              hasZeroQuota = true;
             }
           }
         }
+      }
 
-        // 若無法從 details 解析，退而求其次從 message 判斷
-        if (message.contains('per day') || message.contains('perday') || message.contains('daily')) {
-          if (message.contains('limit: 0') || message.contains('limit:0')) {
-            return 'rpd_zero';
-          }
-          return 'rpd';
-        }
-        if (message.contains('per minute') || message.contains('perminute') || message.contains('rate limit')) {
-          return 'rpm';
-        }
-
-        // 通用的 resource exhausted 但無法精確分類 → 視為 RPM（暫時性）
+      if (hasZeroQuota || messageHasZero) {
+        return 'rpd_zero';
+      }
+      if (hasDaily) {
+        return 'rpd';
+      }
+      if (hasMinute) {
         return 'rpm';
       }
-    } catch (_) {}
-    return 'unknown';
+
+      // 若 details 無明確標記，退而從 message 檢索
+      if (message.contains('per day') ||
+          message.contains('perday') ||
+          message.contains('per_day') ||
+          message.contains('daily')) {
+        return 'rpd';
+      }
+      if (message.contains('per minute') ||
+          message.contains('perminute') ||
+          message.contains('per_minute') ||
+          message.contains('rate limit')) {
+        return 'rpm';
+      }
+
+      // 通用 RESOURCE_EXHAUSTED 但無法精確分類 → 保守視為暫時性 RPM
+      return 'rpm';
+    } catch (_) {
+      return 'unknown';
+    }
+  }
+
+  /// 解析 429 錯誤回傳，判定是 RPD、RPM 還是 RPD=0
+  /// 回傳: 'rpd' | 'rpd_zero' | 'rpm' | 'unknown'
+  static String _classifyQuotaError(DioException e) {
+    return classifyQuotaErrorData(e.response?.data);
   }
 
   // ═══════════════════════════════════════════════════════════════
-  // 核心執行引擎：Key 輪替 + 模型備援 + RPD 持久化冷卻
+  // 核心執行引擎：三軌獨立 Key 輪替 + 模型備援 + RPD 持久化冷卻
   // ═══════════════════════════════════════════════════════════════
 
   static Future<Response> _executeWithKeyRotation({
+    required QuotaTrack track,
     required List<String> topModels,
     Map<String, dynamic>? data,
     Map<String, dynamic> Function(String modelName)? dataBuilder,
-    required bool isTts,
     void Function(String)? onLog,
     int? maxRetriesOverride,
     String? preferredThinkingLevel,
@@ -361,34 +450,35 @@ class GeminiApiClient {
       throw ArgumentError('Either data or dataBuilder must be provided.');
     }
 
-    final keys = await StorageService.getValidApiKeys();
+    final bool isTts = track == QuotaTrack.tts;
+    final String trackLabel = _trackLabel(track);
+    final keys = await (debugKeysProvider != null
+        ? debugKeysProvider!()
+        : StorageService.getValidApiKeys());
     if (keys.isEmpty) throw Exception('API_KEYS_EMPTY');
 
     final baseUrl = getBaseUrl();
     final CancelToken? requestCancelToken = cancelToken;
     // 視覺模型遇卡頓應快速切換備援（35秒超時），TTS 語音合成保留較長等待（120秒）
-    final dio = createDio(
-      onLog: onLog,
-      receiveTimeout: isTts ? const Duration(seconds: 120) : const Duration(seconds: 35),
-    );
+    final receiveTimeout = isTts ? const Duration(seconds: 120) : const Duration(seconds: 35);
+    final dio = debugDioFactory != null
+        ? debugDioFactory!(onLog: onLog, receiveTimeout: receiveTimeout)
+        : createDio(onLog: onLog, receiveTimeout: receiveTimeout);
 
-    // 依據是 OCR 還是 TTS，決定使用哪一套游標並正規化至 0..keys.length-1
-    final int rawStartIndex = isTts ? _ttsKeyIndex : _ocrKeyIndex;
+    // 依軌道讀取獨立游標並正規化至 0..keys.length-1
+    final int rawStartIndex = _getKeyIndex(track);
     final int startKeyIndex = ((rawStartIndex % keys.length) + keys.length) % keys.length;
-    if (isTts) {
-      _ttsKeyIndex = startKeyIndex;
-    } else {
-      _ocrKeyIndex = startKeyIndex;
-    }
+    _setKeyIndex(track, startKeyIndex);
+
+    bool hadTransientFailure = false;
 
     for (int offset = 0; offset < keys.length; offset++) {
       final int currentKeyIndex = (startKeyIndex + offset) % keys.length;
       final apiKey = keys[currentKeyIndex];
-      onLog?.call('🔄 [${isTts ? 'TTS' : 'OCR'} 系統] 正在使用 API Key ${currentKeyIndex + 1} / ${keys.length}');
+      onLog?.call('🔄 [$trackLabel 系統] 正在使用 API Key ${currentKeyIndex + 1} / ${keys.length}');
 
-      bool hadRpdOnThisKey = false; // 追蹤此 Key 是否有真正的 RPD 額滿
-      int rpdZeroOnThisKey = 0;     // 追蹤此 Key 回傳 RPD=0 的模型數量
-      int availableModelCount = 0;  // 追蹤此 Key 有多少可用模型
+      int exhaustedOrBlockedOnThisKey = 0; // 追蹤此 Key 回傳 RPD 或 RPD=0 的模型數量
+      int availableModelCount = 0;         // 追蹤此 Key 有多少可用模型
 
       for (int i = 0; i < topModels.length; i++) {
         final modelName = topModels[i];
@@ -475,16 +565,16 @@ class GeminiApiClient {
               if (quotaType == 'rpd_zero') {
                 // RPD=0：該模型尚未開放，記錄最新嘗試時間，30 天後重試
                 onLog?.call('🚫 [$modelName] RPD=0，此帳戶目前無法使用此模型，30 天內跳過。');
-                RpdCacheService.markModelBlocked(apiKey, modelName);
-                rpdZeroOnThisKey++;
+                await RpdCacheService.markModelBlocked(apiKey, modelName);
+                exhaustedOrBlockedOnThisKey++;
                 break; // 換下一個模型
               }
 
               if (quotaType == 'rpd') {
                 // 真正的 RPD 額滿：記入持久化 cache，3 小時冷卻
                 onLog?.call('⚠️ [$modelName] RPD 每日額度耗盡，進入 3 小時冷卻期。');
-                RpdCacheService.recordRpd(apiKey, modelName);
-                hadRpdOnThisKey = true;
+                await RpdCacheService.recordRpd(apiKey, modelName);
+                exhaustedOrBlockedOnThisKey++;
                 break; // 換下一個模型
               }
 
@@ -561,36 +651,37 @@ class GeminiApiClient {
         }
       }
       
-      // 判定是否應該推進 Key 游標：
-      // 當此 Key 有模型 RPD 額滿、所有模型皆冷卻中，或本次所有可用模型全數回傳 RPD=0 時，才推進
-      final bool allAvailableRpdZero =
-          availableModelCount > 0 && rpdZeroOnThisKey >= availableModelCount;
-      if (hadRpdOnThisKey || availableModelCount == 0 || allAvailableRpdZero) {
-        onLog?.call('⚠️ [${isTts ? 'TTS' : 'OCR'} 系統] API Key ${currentKeyIndex + 1} 可用模型額度耗盡，切換下一個 Key。');
+      // 判定是否應該推進該軌 Key 游標：
+      // 唯有所有可用模型皆已確認 RPD 額滿 / RPD=0 / 冷卻中，才判定此 Key 真正耗盡並推進游標
+      final bool keyTrulyExhausted =
+          availableModelCount == 0 || exhaustedOrBlockedOnThisKey >= availableModelCount;
+      if (keyTrulyExhausted) {
+        onLog?.call('⚠️ [$trackLabel 系統] API Key ${currentKeyIndex + 1} 可用模型額度耗盡，切換下一個 Key。');
         final int nextKeyIndex = (currentKeyIndex + 1) % keys.length;
-        
+
         // 單執行緒條件更新（CAS）：僅當全域游標仍等於本次 Key 時才推進，防止平行請求倒退覆寫
-        if (isTts) {
-          if (_ttsKeyIndex == currentKeyIndex) {
-            _ttsKeyIndex = nextKeyIndex;
-          }
-        } else {
-          if (_ocrKeyIndex == currentKeyIndex) {
-            _ocrKeyIndex = nextKeyIndex;
-          }
+        if (_getKeyIndex(track) == currentKeyIndex) {
+          _setKeyIndex(track, nextKeyIndex);
         }
-        
+
         if (offset < keys.length - 1) {
-          onLog?.call('🔄 [${isTts ? 'TTS' : 'OCR'} 游標] 切換至 API Key ${nextKeyIndex + 1}');
+          onLog?.call('🔄 [$trackLabel 游標] 切換至 API Key ${nextKeyIndex + 1}');
         }
+      } else if (exhaustedOrBlockedOnThisKey > 0) {
+        // 混合情境（部分模型 RPD/RPD=0 ＋ 部分模型暫時性 503/RPM/斷網）：
+        // 不推進全域游標，繼續嘗試下一把 Key 救援當次請求
+        hadTransientFailure = true;
+        onLog?.call('⚠️ [$trackLabel 系統] API Key ${currentKeyIndex + 1} 部分模型額滿且部分暫時不可用，不推進游標，嘗試下一把 Key 救援。');
       } else {
-        // 所有模型都是暫時性失敗（RPM/503），不推進 Key
-        // 直接拋出錯誤讓上層決定如何處理
-        onLog?.call('❌ [${isTts ? 'TTS' : 'OCR'} 系統] API Key ${currentKeyIndex + 1} 所有模型暫時不可用 (RPM/503)。');
+        // 所有模型都是暫時性失敗（RPM/503），不推進 Key，直接 fail-fast 避免全球 503 時狂打 5 把 Key
+        onLog?.call('❌ [$trackLabel 系統] API Key ${currentKeyIndex + 1} 所有模型暫時不可用 (RPM/503)。');
         throw Exception('ALL_MODELS_TEMPORARILY_UNAVAILABLE');
       }
     }
 
-    throw Exception('QUOTA_EXCEEDED');
+    if (!hadTransientFailure) {
+      throw Exception('QUOTA_EXCEEDED');
+    }
+    throw Exception('ALL_MODELS_TEMPORARILY_UNAVAILABLE');
   }
 }

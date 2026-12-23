@@ -74,6 +74,7 @@ class RotationService {
     int detectedRotation = 0;
     try {
       final p1Response = await GeminiApiClient.executeVisionTask(
+        track: QuotaTrack.layout,
         topModels: topModels,
         preferredThinkingLevel: 'LOW',
         data: {
@@ -99,7 +100,7 @@ class RotationService {
         throw Exception('NOT_A_BOOK');
       }
       
-      detectedRotation = (layoutJson['rotation_needed_degrees'] as num?)?.toInt() ?? 0;
+      detectedRotation = (layoutJson['rotation_needed_degrees'] as num?)?.round() ?? 0;
       detectedRotation = (detectedRotation + 360) % 360;
       
       onLog?.call('✅ 解析完成 -> 原圖大小: ${thumbData['w']}x${thumbData['h']}, 最終旋轉 $detectedRotation 度');

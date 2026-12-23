@@ -30,7 +30,7 @@ void main() {
   });
 
   group('ModelSelectorService vision selection', () {
-    test('includes gemini-helium variants with suffixes and excludes gemini-4-helium variants', () {
+    test('includes gemini-helium variants, excludes gemini-4-helium, and excludes lite when standard flash exists', () {
       final models = [
         _model('models/gemini-helium'),
         _model('models/gemini-helium-preview'),
@@ -46,17 +46,27 @@ void main() {
       expect(layout, containsAll([
         'gemini-helium',
         'gemini-helium-preview',
-        'gemini-helium-lite',
         'gemini-4-hydrogen',
         'gemini-4-hydrogen-preview',
       ]));
+      expect(layout, isNot(contains('gemini-helium-lite')));
       expect(layout, isNot(contains('gemini-4-helium')));
       expect(layout, isNot(contains('gemini-4-helium-preview')));
 
       expect(layout.indexOf('gemini-helium'), lessThan(layout.indexOf('gemini-helium-preview')));
       expect(layout.indexOf('gemini-helium-preview'), lessThan(layout.indexOf('gemini-4-hydrogen')));
       expect(layout.indexOf('gemini-4-hydrogen'), lessThan(layout.indexOf('gemini-4-hydrogen-preview')));
-      expect(layout.indexOf('gemini-4-hydrogen-preview'), lessThan(layout.indexOf('gemini-helium-lite')));
+    });
+
+    test('falls back to lite flash in selectLayoutModel only when no standard flash exists', () {
+      final liteOnlyModels = [
+        _model('models/gemini-3.5-flash-lite'),
+        _model('models/gemini-helium-lite'),
+      ];
+
+      final layout = ModelSelectorService.selectLayoutModel(liteOnlyModels, validKeyCount: 1);
+
+      expect(layout, ['gemini-helium-lite', 'gemini-3.5-flash-lite']);
     });
 
     test('orders 4.1.0 above 4.0.10 and 4.0.2-preview above 4.0.0 without overflow', () {

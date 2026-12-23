@@ -182,16 +182,25 @@ class ModelSelectorService {
 
     List<int> topTwo = _getTopTwoFlashVersions(models, validKeyCount);
 
-    Map<String, double> scoredModels = {};
+    Map<String, double> standardFlashModels = {};
+    Map<String, double> liteFallbackModels = {};
     for (var m in models) {
       if (m is! Map<String, dynamic>) continue;
       if (_isVisionModel(m, validKeyCount)) {
         final String name = (m['name'] ?? '').toString().replaceFirst('models/', '');
-        scoredModels[name] = _calculateLayoutScore(m, topTwo);
+        final String virtualName = _toVirtualName(name.toLowerCase());
+        final double score = _calculateLayoutScore(m, topTwo);
+        if (_isFlashNonLite(virtualName)) {
+          standardFlashModels[name] = score;
+        } else {
+          liteFallbackModels[name] = score;
+        }
       }
     }
 
-    return _sortAndLog(scoredModels, 'Layout (flash)', onLog);
+    // 優先僅回傳標準 Flash（避免 Key 1 Flash 額滿後退化用同 Key Lite 而錯過 Key 2 標準 Flash）
+    final chosen = standardFlashModels.isNotEmpty ? standardFlashModels : liteFallbackModels;
+    return _sortAndLog(chosen, 'Layout (flash)', onLog);
   }
 
   static List<String> selectTtsModel(List<dynamic> models, {void Function(String)? onLog}) {
