@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'dart:async';
+import 'dart:isolate';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:camera/camera.dart';
@@ -9,6 +10,8 @@ import 'package:permission_handler/permission_handler.dart';
 import '../../services/gemini_service.dart';
 import '../../services/prompt_generator.dart';
 import '../../services/storage_service.dart';
+import '../../services/4_tts/audio_sentence_aligner.dart';
+import '../../services/4_tts/text_chunker.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:gemini_readmate/l10n/generated/app_localizations.dart';
 import 'settings_screen.dart';
@@ -26,14 +29,25 @@ enum ReaderState { scanning, reading, paused }
 
 class _AudioChunk {
   final String text;
+  final List<String> sentences;
+  final List<GlobalKey> sentenceKeys;
   final bool isTitle = false;
   final bool isEndOfBlock;
   String? audioFilePath;
+  List<Duration> sentenceStarts = const [];
+  Duration? audioDuration;
   bool isFetching = false;
   bool isReady = false;
   bool isError = false;
-  
-  _AudioChunk(this.text, {this.isEndOfBlock = false});
+
+  _AudioChunk({
+    required this.text,
+    required this.sentences,
+    this.isEndOfBlock = false,
+  }) : sentenceKeys = List<GlobalKey>.generate(
+          sentences.length,
+          (_) => GlobalKey(),
+        );
 }
 
 class _CameraReaderScreenState extends State<CameraReaderScreen> {
@@ -50,12 +64,16 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
   int? _prefetchSessionId;
   bool _prefetchPending = false;
   bool _isOcrFinished = false;
+  bool _isPageFinished = false;
   bool _isChunkPlaying = false;
   bool _isChunkPaused = false;
   bool _isStartingPlayback = false;
   bool _isQuotaDialogShown = false;
   int _pageSessionId = 0;
+  final ValueNotifier<({int chunk, int sentence})> _activeHighlight =
+      ValueNotifier((chunk: -1, sentence: -1));
   StreamSubscription<void>? _playerCompleteSubscription;
+  StreamSubscription<Duration>? _playerPositionSubscription;
   StreamSubscription<String>? _playerLogSubscription;
   
   final ScrollController _logScrollController = ScrollController();
@@ -82,12 +100,31 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
   static const int _requiredStableFrames = 15; // 約 1.5 ~ 2.5 秒的穩定幀數
 
   // --- 流水線 TTS 狀態機變數 ---
-  final List<int> _chunkSizes = [10, 30, 90];
-  int _currentSizeIdx = 0;
-  final List<String> _pendingSentences = [];
-  
-  // 滑動視窗 (Sliding Window) 控速防護
+  final TextChunker _textChunker = TextChunker();
+
+  // 滑動視窗 (Sliding Window) 控速防護（毫秒精度）
   final List<DateTime> _ttsRequestTimes = [];
+
+  void _setHighlight(int chunkIdx, int sentenceIdx, {bool scroll = false}) {
+    final next = (chunk: chunkIdx, sentence: sentenceIdx);
+    if (_activeHighlight.value == next) return;
+    _activeHighlight.value = next;
+    if (!scroll || chunkIdx < 0 || chunkIdx >= _chunks.length) return;
+    final chunk = _chunks[chunkIdx];
+    if (sentenceIdx < 0 || sentenceIdx >= chunk.sentenceKeys.length) return;
+    final key = chunk.sentenceKeys[sentenceIdx];
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final targetContext = key.currentContext;
+      if (targetContext == null || !targetContext.mounted) return;
+      Scrollable.ensureVisible(
+        targetContext,
+        alignment: 0.35,
+        duration: const Duration(milliseconds: 250),
+        curve: Curves.easeOutCubic,
+      );
+    });
+  }
 
   @override
   void initState() {
@@ -96,8 +133,26 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
     unawaited(GeminiService.prewarmModels());
     _initCameraWithPermission();
     _initAudioPlayer();
-    
-    // 監聽播放完成事件，自動播放下一句
+
+    // 監聽播放進度更新逐句高亮（僅於實際變動時通知局部重建）
+    _playerPositionSubscription = _audioPlayer.onPositionChanged.listen((Duration pos) {
+      if (!mounted ||
+          _state != ReaderState.reading ||
+          !_isChunkPlaying ||
+          _currentPlayingIndex < 0 ||
+          _currentPlayingIndex >= _chunks.length) {
+        return;
+      }
+      final chunk = _chunks[_currentPlayingIndex];
+      if (chunk.sentenceStarts.isEmpty) return;
+      final nextIdx = AudioSentenceAligner.resolveActiveSentenceIndex(
+        chunk.sentenceStarts,
+        pos,
+      );
+      _setHighlight(_currentPlayingIndex, nextIdx, scroll: true);
+    });
+
+    // 監聽播放完成事件，自動播放下一段
     _playerCompleteSubscription = _audioPlayer.onPlayerComplete.listen((_) async {
       final int sessionId = _pageSessionId;
       _isChunkPlaying = false;
@@ -214,12 +269,15 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
               Navigator.pop(ctx);
               _pageSessionId++;
               _isOcrFinished = false;
+              _isPageFinished = false;
               _isChunkPlaying = false;
               _isChunkPaused = false;
               _isStartingPlayback = false;
               _isQuotaDialogShown = false;
               _prefetchSessionId = null;
               _prefetchPending = false;
+              _textChunker.reset();
+              _setHighlight(-1, -1);
               _audioPlayer.stop();
               GeminiService.cancelRequest();
               final oldChunks = List<_AudioChunk>.from(_chunks);
@@ -358,10 +416,10 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
       createdSessionId = ++_pageSessionId;
       _cleanupChunkFiles(_chunks);
       _chunks.clear();
-      _currentSizeIdx = 0;
-      _pendingSentences.clear();
+      _textChunker.reset();
       // _ttsRequestTimes.clear(); // 移除以維持跨頁全域防護
       _isOcrFinished = false;
+      _isPageFinished = false;
       _isChunkPlaying = false;
       _isChunkPaused = false;
       _isStartingPlayback = false;
@@ -369,6 +427,7 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
       _prefetchSessionId = null;
       _prefetchPending = false;
       _currentPlayingIndex = -1;
+      _setHighlight(-1, -1);
 
       setState(() {
         _state = ReaderState.reading;
@@ -461,7 +520,8 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
           
           // 確保順序地餵給 TTS 狀態機，避免 TTS 文字順序錯亂
           while (lastProcessedIndex < outOfOrderBlocks.length && outOfOrderBlocks[lastProcessedIndex] != null) {
-            _processNewBlocks(outOfOrderBlocks[lastProcessedIndex]!, isLast: false);
+            final bool isSingleChunkDone = totalChunks == 1 && lastProcessedIndex == 0;
+            _processNewBlocks(outOfOrderBlocks[lastProcessedIndex]!, isLast: isSingleChunkDone);
             lastProcessedIndex++;
           }
         }
@@ -534,84 +594,29 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
     }
   }
 
-  /// 處理新抵達的區塊，並嘗試動態送出 TTS Chunk
+  /// 處理新抵達的區塊，並透過純 Dart TextChunker 動態產出 TTS Chunk
   void _processNewBlocks(List<Map<String, dynamic>> newBlocks, {required bool isLast}) {
-    for (int i = 0; i < newBlocks.length; i++) {
-      var block = newBlocks[i];
-      String text = (block['text'] as String?)?.trim() ?? '';
-      if (text.isEmpty || text.contains(AppLocalizations.of(context)!.error_read_failed)) continue;
+    final skipErrorText = AppLocalizations.of(context)!.error_read_failed;
+    final produced = _textChunker.addBlocks(
+      newBlocks,
+      isLast: isLast,
+      skipContains: skipErrorText,
+    );
 
-      final isTitle = block['isTitle'] as bool? ?? false;
-      final blockType = block['block_type'] as String? ?? 'STORY_TEXT';
-      bool isTitleBlock = isTitle || blockType == 'TITLE';
+    if (produced.isEmpty) return;
 
-      if (isTitleBlock) {
-         _pendingSentences.add(text);
-         continue;
+    setState(() {
+      for (final chunk in produced) {
+        _chunks.add(_AudioChunk(
+          text: chunk.text,
+          sentences: chunk.sentences,
+          isEndOfBlock: chunk.isEndOfBlock,
+        ));
       }
-      
-      // 處理 Gemini 可能回傳的字面 \n
-      String normalizedText = text.replaceAll('\\n', ' ');
-      
-      // 將刪節號保護起來，避免被當作一般句點切斷
-      String protectedText = normalizedText.replaceAll('...', '__ELLIPSIS_3__').replaceAll('…', '__ELLIPSIS_1__');
-      
-      final RegExp regex = RegExp(r'([^。.?？．｡]+[。.?？．｡]*)');
-      final matches = regex.allMatches(protectedText);
-      for (var m in matches) {
-        String s = m.group(0)?.trim() ?? '';
-        if (s.isNotEmpty) {
-          s = s.replaceAll('__ELLIPSIS_3__', '...').replaceAll('__ELLIPSIS_1__', '…');
-          _pendingSentences.add(s);
-        }
-      }
-    }
+    });
 
-    // 嘗試切出符合當前大小的 Chunk
-    while (_pendingSentences.isNotEmpty) {
-      final int targetSize = _currentSizeIdx < _chunkSizes.length ? _chunkSizes[_currentSizeIdx] : _chunkSizes.last;
-      final int totalPendingChars = _pendingSentences.fold<int>(0, (sum, s) => sum + s.length);
-      
-      // 如果還沒達到目標，且不是強制輸出 (最後一次)，就等待後續的區塊。
-      if (_pendingSentences.length < targetSize && !isLast) {
-        break;
-      }
-      
-      // 最後一批 (isLast=true) 直接依字數上限整包合併，避免多切一塊浪費 TTS RPD
-      int takeCount = isLast
-          ? _pendingSentences.length
-          : (_pendingSentences.length < targetSize ? _pendingSentences.length : targetSize);
-
-      // 首段維持 350 字以確保最快開始朗讀（若整頁已結尾且 <= 450 字則單次完成）
-      // 第 2 段起上限暫收斂至 600 字，降低 120s timeout、輸出截斷與低階機 OOM 風險
-      final int maxChars = _chunks.isEmpty
-          ? ((isLast && totalPendingChars <= 450) ? 450 : 350)
-          : 600;
-      
-      int charCount = 0;
-      int actualTakeCount = 0;
-      for (int i = 0; i < takeCount; i++) {
-         if (charCount + _pendingSentences[i].length > maxChars && actualTakeCount > 0) {
-            break;
-         }
-         charCount += _pendingSentences[i].length;
-         actualTakeCount++;
-      }
-      
-      final chunkSentences = _pendingSentences.sublist(0, actualTakeCount);
-      _pendingSentences.removeRange(0, actualTakeCount);
-      
-      final combinedText = chunkSentences.join(' ');
-      if (combinedText.trim().isNotEmpty) {
-        bool isEndOfBlock = isLast && _pendingSentences.isEmpty;
-        _chunks.add(_AudioChunk(combinedText, isEndOfBlock: isEndOfBlock));
-        
-        // 觸發背景下載 (邊播邊預載，僅超前準備下一段)
-        _prefetchNextChunks(); 
-      }
-      
-      _currentSizeIdx++;
-    }
+    // 觸發背景下載 (邊播邊預載，僅超前準備下一段)
+    _prefetchNextChunks();
   }
 
   /// 背景預載接下來的句子 (邊播邊預載：最多只超前下載目前播放段 + 1，以節省 TTS RPD)
@@ -648,25 +653,31 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
           if (!chunk.isReady && !chunk.isFetching && !chunk.isError) {
             chunk.isFetching = true;
             
-            // --- 滑動視窗 3 RPM 防護與 3 秒安全間距 ---
+            // --- 滑動視窗 3 RPM 防護與 3.5 秒安全間距（毫秒精度＋自動清理過期紀錄）---
+            const int minIntervalMs = 3500;
+            const int windowMs = 65000;
+            final now = DateTime.now();
+            _ttsRequestTimes.removeWhere((t) => now.difference(t).inMilliseconds >= windowMs);
+
             if (_ttsRequestTimes.isNotEmpty) {
-              // 確保與上一次發送間隔至少 3 秒，避免模型回傳亂序或突發擁塞
-              final timeSinceLast = DateTime.now().difference(_ttsRequestTimes.last);
-              if (timeSinceLast.inSeconds < 3) {
-                await Future.delayed(Duration(seconds: 3 - timeSinceLast.inSeconds));
+              final elapsedMs = now.difference(_ttsRequestTimes.last).inMilliseconds;
+              if (elapsedMs < minIntervalMs) {
+                await Future.delayed(Duration(milliseconds: minIntervalMs - elapsedMs));
               }
             }
 
+            final nowAfterGap = DateTime.now();
+            _ttsRequestTimes.removeWhere(
+              (t) => nowAfterGap.difference(t).inMilliseconds >= windowMs,
+            );
             if (_ttsRequestTimes.length >= 3) {
-              // 檢查倒數第 3 次請求的時間 (動態 3 RPM 限制)
+              // 檢查倒數第 3 次請求的時間 (動態 3 RPM 限制，含 5 秒冗餘)
               final oldestRelevantRequest = _ttsRequestTimes[_ttsRequestTimes.length - 3];
-              final timeSinceOldest = DateTime.now().difference(oldestRelevantRequest);
-              
-              // 必須大於 65 秒 (含冗餘)
-              if (timeSinceOldest.inSeconds < 65) {
-                final waitSeconds = 65 - timeSinceOldest.inSeconds;
-                _addDebugLog('⏳ 滑動視窗防護啟動：需冷卻 $waitSeconds 秒以避免 429');
-                await Future.delayed(Duration(seconds: waitSeconds));
+              final elapsedWindowMs = nowAfterGap.difference(oldestRelevantRequest).inMilliseconds;
+              if (elapsedWindowMs < windowMs) {
+                final waitMs = windowMs - elapsedWindowMs;
+                _addDebugLog('⏳ 滑動視窗防護啟動：需冷卻 ${(waitMs / 1000).toStringAsFixed(1)} 秒以避免 429');
+                await Future.delayed(Duration(milliseconds: waitMs));
               }
             }
             
@@ -715,8 +726,40 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
                     if (mimeType.contains('ogg')) ext = '.ogg';
                     final file = File('${tempDir.path}/p${sessionId}_chunk_$i$ext');
                     await file.writeAsBytes(audioBytes, flush: true);
-                    
+
                     if (!mounted || sessionId != _pageSessionId) return;
+
+                    // 本地計算 WAV 換氣停頓對齊（絕不捕捉 this / chunk 進 Isolate，零 API 消耗）
+                    final bool isWav = mimeType.toLowerCase().contains('wav');
+                    final chunkSentences = List<String>.from(chunk.sentences);
+                    Duration? wavDuration;
+                    List<Duration> alignedStarts =
+                        List<Duration>.filled(chunkSentences.length, Duration.zero);
+                    if (isWav) {
+                      final alignRes = await Isolate.run(() {
+                        final dur = AudioSentenceAligner.estimateWavDuration(audioBytes);
+                        if (dur == null) {
+                          return (
+                            duration: null,
+                            starts: List<Duration>.filled(chunkSentences.length, Duration.zero),
+                          );
+                        }
+                        return (
+                          duration: dur,
+                          starts: AudioSentenceAligner.align(
+                            sentences: chunkSentences,
+                            totalDuration: dur,
+                            wavBytes: audioBytes,
+                          ),
+                        );
+                      });
+                      wavDuration = alignRes.duration;
+                      alignedStarts = alignRes.starts;
+                    }
+
+                    if (!mounted || sessionId != _pageSessionId) return;
+                    chunk.audioDuration = wavDuration;
+                    chunk.sentenceStarts = alignedStarts;
                     chunk.audioFilePath = file.path;
                     chunk.isReady = true;
                     chunk.isFetching = false;
@@ -778,7 +821,7 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
     }
   }
 
-  /// 播放下一句
+  /// 播放下一段
   void _playNextChunk() async {
     if (_isStartingPlayback || _isChunkPlaying) return;
     if (_currentPlayingIndex + 1 >= _chunks.length) {
@@ -787,6 +830,10 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
         return;
       }
       _addDebugLog('🎉 全部朗讀完畢');
+      _isPageFinished = true;
+      _isChunkPlaying = false;
+      _isChunkPaused = false;
+      _setHighlight(-1, -1);
       setState(() => _state = ReaderState.paused);
       return;
     }
@@ -814,14 +861,36 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
         _currentPlayingIndex = nextChunkIndex;
         _isChunkPaused = false;
         _isChunkPlaying = true;
-        if (mounted) setState(() {}); // 更新 UI 高亮
+        _setHighlight(nextChunkIndex, 0, scroll: true);
 
         _addDebugLog('▶️ 開始播放 Chunk ${nextChunkIndex + 1} (${fileSize}B)');
         await _audioPlayer.play(DeviceFileSource(nextChunk.audioFilePath!));
 
-        if (!mounted || sessionId != _pageSessionId || _state != ReaderState.reading) {
-          if (sessionId == _pageSessionId) _isChunkPlaying = false;
+        // 起播瞬間競態防護：防止使用者於 play() 尚未完成時按暫停或換頁導致狀態撕裂
+        if (!mounted || sessionId != _pageSessionId) {
+          await _audioPlayer.stop();
           return;
+        }
+        if (_state != ReaderState.reading) {
+          _isChunkPlaying = false;
+          _isChunkPaused = true;
+          await _audioPlayer.pause();
+          return;
+        }
+
+        // 非 WAV 退化模式：起播後讀取一次總長度以純比例時間軸對齊
+        if (nextChunk.audioDuration == null && nextChunk.sentences.length > 1) {
+          final dur = await _audioPlayer.getDuration();
+          if (mounted &&
+              sessionId == _pageSessionId &&
+              dur != null &&
+              dur > Duration.zero) {
+            nextChunk.audioDuration = dur;
+            nextChunk.sentenceStarts = AudioSentenceAligner.align(
+              sentences: nextChunk.sentences,
+              totalDuration: dur,
+            );
+          }
         }
 
         // 目前這段開始播放後，再背景預載下一段 (Just-In-Time 節省 TTS RPD)
@@ -833,7 +902,7 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
           _currentPlayingIndex = nextChunkIndex;
           shouldAdvanceOnError = mounted && _state == ReaderState.reading;
         }
-        _addDebugLog('❌ Chunk ${nextChunkIndex + 1} 播放失敗: $e');
+        _addDebugLog('⚠️ 略過無法播放的 Chunk ${nextChunkIndex + 1}: $e');
       } finally {
         if (sessionId == _pageSessionId) {
           _isStartingPlayback = false;
@@ -852,9 +921,27 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
     }
   }
 
-  /// 暫停 / 繼續
+  /// 暫停 / 繼續 / 整頁播完免費重聽（0 API 消耗）
   void _togglePause() async {
     if (_state == ReaderState.paused) {
+      if (_isPageFinished) {
+        final hasLocalFile = _chunks.any((c) {
+          final path = c.audioFilePath;
+          return path != null && File(path).existsSync();
+        });
+        if (!hasLocalFile) {
+          _addDebugLog('⚠️ 本地暫存音訊已被系統清理，請重新掃描此頁（不自動呼叫 API）');
+          return;
+        }
+        _currentPlayingIndex = -1;
+        _isPageFinished = false;
+        _isChunkPaused = false;
+        _isChunkPlaying = false;
+        setState(() => _state = ReaderState.reading);
+        _playNextChunk();
+        return; // 嚴守 0 API 紅線：跳過背景預載
+      }
+
       final int sessionId = _pageSessionId;
       setState(() => _state = ReaderState.reading);
       if (_isChunkPaused) {
@@ -862,8 +949,14 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
         _isChunkPlaying = true;
         try {
           await _audioPlayer.resume();
-          if (!mounted || sessionId != _pageSessionId || _state != ReaderState.reading) {
-            if (sessionId == _pageSessionId) _isChunkPlaying = false;
+          if (!mounted || sessionId != _pageSessionId) {
+            await _audioPlayer.stop();
+            return;
+          }
+          if (_state != ReaderState.reading) {
+            _isChunkPlaying = false;
+            _isChunkPaused = true;
+            await _audioPlayer.pause();
             return;
           }
         } catch (e) {
@@ -879,7 +972,7 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
         // 如果是在等待下載中被暫停，恢復時嘗試播放下一個就緒的 Chunk
         _playNextChunk();
       }
-      
+
       // 恢復背景預載佇列
       StorageService.getValidApiKeys().then((keys) {
         if (mounted &&
@@ -902,12 +995,15 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
   void _nextPage() async {
     _pageSessionId++;
     _isOcrFinished = false;
+    _isPageFinished = false;
     _isChunkPlaying = false;
     _isChunkPaused = false;
     _isStartingPlayback = false;
     _isQuotaDialogShown = false;
     _prefetchSessionId = null;
     _prefetchPending = false;
+    _textChunker.reset();
+    _setHighlight(-1, -1);
     final oldChunks = List<_AudioChunk>.from(_chunks);
     setState(() {
       _state = ReaderState.scanning;
@@ -936,7 +1032,9 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
     _controller?.dispose();
     _cleanupChunkFiles(_chunks);
     _playerCompleteSubscription?.cancel();
+    _playerPositionSubscription?.cancel();
     _playerLogSubscription?.cancel();
+    _activeHighlight.dispose();
     _audioPlayer.dispose();
     _logScrollController.dispose();
     GeminiService.cancelRequest();
@@ -974,24 +1072,63 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
                               ),
                             )
                           else
-                            RichText(
-                              text: TextSpan(
-                                children: _chunks.asMap().entries.map((entry) {
-                                  final idx = entry.key;
-                                  final chunk = entry.value;
-                                  final isPlaying = idx == _currentPlayingIndex;
-                                  return TextSpan(
-                                    text: chunk.text,
-                                    style: TextStyle(
-                                      fontSize: 22,
-                                      height: 1.8,
-                                      color: isPlaying ? Colors.orange.shade800 : Colors.brown,
-                                      fontWeight: isPlaying ? FontWeight.bold : FontWeight.normal,
-                                      backgroundColor: isPlaying ? Colors.orange.shade100 : Colors.transparent,
-                                    ),
-                                  );
-                                }).toList(),
-                              ),
+                            ValueListenableBuilder<({int chunk, int sentence})>(
+                              valueListenable: _activeHighlight,
+                              builder: (context, highlight, _) {
+                                return Column(
+                                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                                  children: _chunks.asMap().entries.map((entry) {
+                                    final cIdx = entry.key;
+                                    final chunk = entry.value;
+                                    final spans = <InlineSpan>[];
+                                    for (int sIdx = 0; sIdx < chunk.sentences.length; sIdx++) {
+                                      if (sIdx > 0 &&
+                                          TextChunker.needsSpaceBetweenSentences(
+                                            chunk.sentences[sIdx - 1],
+                                            chunk.sentences[sIdx],
+                                          )) {
+                                        spans.add(const TextSpan(text: ' '));
+                                      }
+                                      final isActive =
+                                          highlight.chunk == cIdx && highlight.sentence == sIdx;
+                                      spans.add(
+                                        WidgetSpan(
+                                          alignment: PlaceholderAlignment.middle,
+                                          child: SizedBox(
+                                            key: chunk.sentenceKeys[sIdx],
+                                            width: 0,
+                                            height: 22,
+                                          ),
+                                        ),
+                                      );
+                                      spans.add(
+                                        TextSpan(
+                                          text: chunk.sentences[sIdx],
+                                          style: TextStyle(
+                                            fontSize: 22,
+                                            height: 1.8,
+                                            color: isActive
+                                                ? Colors.orange.shade900
+                                                : Colors.brown,
+                                            fontWeight: isActive
+                                                ? FontWeight.bold
+                                                : FontWeight.normal,
+                                            backgroundColor: isActive
+                                                ? Colors.orange.shade100
+                                                : Colors.transparent,
+                                          ),
+                                        ),
+                                      );
+                                    }
+                                    return Padding(
+                                      padding: const EdgeInsets.only(bottom: 16),
+                                      child: Text.rich(
+                                        TextSpan(children: spans),
+                                      ),
+                                    );
+                                  }).toList(),
+                                );
+                              },
                             ),
                           if (_debugLogs.isNotEmpty) ...[
                             const SizedBox(height: 32),

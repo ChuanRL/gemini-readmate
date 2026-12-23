@@ -24,6 +24,8 @@ test/*
 !test/prompt_generator_test.dart
 !test/gemini_quota_test.dart
 !test/ocr_postprocess_test.dart
+!test/text_chunker_test.dart
+!test/audio_sentence_aligner_test.dart
 lib/main_showcase.dart
 .agents/
 .agent_rules.md
