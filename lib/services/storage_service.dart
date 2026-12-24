@@ -4,7 +4,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 /// 集中管理所有本地持久化儲存：API Keys (加密)、Prompt、Base URL
 class StorageService {
-  static const _secureStorage = FlutterSecureStorage();
+  static const _secureStorage = FlutterSecureStorage(
+    aOptions: AndroidOptions(encryptedSharedPreferences: false),
+  );
   static SharedPreferences? _prefs;
 
   static const _keyApiKeys = 'gemini_api_keys_v2'; // 新的 JSON 陣列 key

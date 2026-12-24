@@ -8,10 +8,14 @@ import '../dto/pipeline_dtos.dart';
 
 class OcrService {
   static const String _ocrPrompt =
-      'Transcribe all visible text in this image in natural reading order. '
-      'Preserve exact wording, standard punctuation, and plain-text symbols. '
-      'If a character has minor printing smudges or ink defects, infer the intended character from context. '
-      'Output [NO_TEXT] if there is no readable text.';
+      'Transcribe only the complete main body text from this image in its natural reading order as plain text. '
+      'Output the transcribed text directly, or [NO_TEXT] if there is no readable text.';
+
+  static final RegExp _markdownBoldPattern = RegExp(r'\*\*([^\*\n]+?)\*\*');
+  static final RegExp _markdownHeadingPattern = RegExp(r'^[ \t]*#{1,6}[ \t]+', multiLine: true);
+  static final RegExp _zhuyinAnnotationPattern = RegExp(
+    r'[\u3105-\u312F\u31A0-\u31BF]+[\u02D9\u02CA\u02C7\u02CB]?|(?<=[\u4E00-\u9FFF\u3400-\u4DBF])[\u02D9\u02CA\u02C7\u02CB]',
+  );
 
   static final RegExp _whitespacePattern = RegExp(r'\s+');
   static final RegExp _punctuationPattern = RegExp(
@@ -19,7 +23,6 @@ class OcrService {
   );
   static final RegExp _consecutiveRepeatPattern = RegExp(r'(.{6,200}?)\1{2,}', dotAll: true);
   static final RegExp _tailRepeatPattern = RegExp(r'(.{6,200}?)\1+', dotAll: true);
-  static final RegExp _inlineDollarLatexPattern = RegExp(r'\$([^$\n]{1,80})\$');
   static final RegExp _inlineParenLatexPattern = RegExp(r'\\\(([^\n]{1,80})\\\)');
   static final RegExp _latexMarkerPattern = RegExp(r'\\[a-zA-Z]+|\\[\s,;!]|\^\{?\\circ\}?');
   static final RegExp _latexTextUnwrapPattern = RegExp(r'\\(?:text|mathrm)\{([^{}]*)\}');
@@ -186,7 +189,37 @@ class OcrService {
     return out.trim();
   }
 
-  /// 輕量 LaTeX 淨化器：僅轉換內含明確 LaTeX 指令的區塊，絕不誤傷貨幣（如 $50、$50 or $100）
+  static String _replaceInlineDollarLatex(String text) {
+    final buf = StringBuffer();
+    int i = 0;
+    final len = text.length;
+    while (i < len) {
+      if (text[i] == '\$') {
+        final lineEnd = text.indexOf('\n', i + 1);
+        final searchLimit = (lineEnd == -1 || lineEnd > i + 81)
+            ? (i + 81 < len ? i + 81 : len)
+            : lineEnd;
+        final closeIdx = text.indexOf('\$', i + 1);
+        if (closeIdx != -1 && closeIdx <= searchLimit && closeIdx > i + 1) {
+          final inner = text.substring(i + 1, closeIdx);
+          if (_latexMarkerPattern.hasMatch(inner)) {
+            buf.write(_convertLatexSpan(inner));
+            i = closeIdx + 1;
+            continue;
+          }
+        }
+      }
+      buf.write(text[i]);
+      i++;
+    }
+    return buf.toString();
+  }
+
+  /// 輕量確定性後處理淨化器：
+  /// 1. 僅轉換內含明確 LaTeX 指令的區塊，絕不誤傷貨幣（如 $50、$50 or $100）
+  ///    且若貨幣後緊跟 LaTeX 區塊（如 $50，電流 $100\sim150\ \mu\text{A}$），不會吞掉後者開頭的 $
+  /// 2. 剝除偶發的 Markdown 粗體 **文字** 與行首 # 標題標記
+  /// 3. 僅剝除注音區塊及緊鄰注音或漢字之聲調修飾符，不誤傷其他語系
   @visibleForTesting
   static String sanitizeOcrText(String text) {
     String replaceIfLatex(Match m) {
@@ -197,8 +230,11 @@ class OcrService {
       return _convertLatexSpan(inner);
     }
 
-    var result = text.replaceAllMapped(_inlineDollarLatexPattern, replaceIfLatex);
+    var result = _replaceInlineDollarLatex(text);
     result = result.replaceAllMapped(_inlineParenLatexPattern, replaceIfLatex);
+    result = result.replaceAllMapped(_markdownBoldPattern, (m) => m.group(1) ?? '');
+    result = result.replaceAll(_markdownHeadingPattern, '');
+    result = result.replaceAll(_zhuyinAnnotationPattern, '');
     return result;
   }
 

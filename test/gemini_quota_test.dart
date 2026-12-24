@@ -461,6 +461,69 @@ void main() {
       expect(sentLevels, [null]);
     });
 
+    test('legacyFlashThinkingLevel MEDIUM applies only to 3.0-3.5 when provided and downgrades MEDIUM -> LOW -> none', () async {
+      final recorded = <String>[];
+      installStub((apiKey, modelName, options) {
+        final cfg = (options.data as Map)['generationConfig'] as Map?;
+        final level = (cfg?['thinkingConfig'] as Map?)?['thinkingLevel'] as String?;
+        recorded.add('$modelName:$level');
+        return (statusCode: 200, body: _okBody());
+      });
+
+      // Phase 2 passes legacyFlashThinkingLevel: 'MEDIUM' -> 3.0 uses MEDIUM, 4.0.5 stays LOW
+      await GeminiApiClient.executeVisionTask(
+        track: QuotaTrack.layout,
+        topModels: ['gemini-3-flash-preview'],
+        preferredThinkingLevel: 'LOW',
+        legacyFlashThinkingLevel: 'MEDIUM',
+        data: {'contents': []},
+      );
+      await GeminiApiClient.executeVisionTask(
+        track: QuotaTrack.layout,
+        topModels: ['gemini-helium'],
+        preferredThinkingLevel: 'LOW',
+        legacyFlashThinkingLevel: 'MEDIUM',
+        data: {'contents': []},
+      );
+      // Phase 1 omits legacyFlashThinkingLevel -> 3.0 stays LOW
+      await GeminiApiClient.executeVisionTask(
+        track: QuotaTrack.layout,
+        topModels: ['gemini-3-flash-preview'],
+        preferredThinkingLevel: 'LOW',
+        data: {'contents': []},
+      );
+
+      expect(recorded, [
+        'gemini-3-flash-preview:MEDIUM',
+        'gemini-helium:LOW',
+        'gemini-3-flash-preview:LOW',
+      ]);
+
+      // HTTP 400 fallback: MEDIUM -> LOW -> null (remembered across calls)
+      final fallbackLevels = <String?>[];
+      installStub((apiKey, modelName, options) {
+        final cfg = (options.data as Map)['generationConfig'] as Map?;
+        final level = (cfg?['thinkingConfig'] as Map?)?['thinkingLevel'] as String?;
+        fallbackLevels.add(level);
+        if (level != null) {
+          return (
+            statusCode: 400,
+            body: {'error': {'code': 400, 'message': 'Unsupported thinking level: $level'}},
+          );
+        }
+        return (statusCode: 200, body: _okBody());
+      });
+
+      await GeminiApiClient.executeVisionTask(
+        track: QuotaTrack.layout,
+        topModels: ['gemini-3.1-test-medium-fallback'],
+        preferredThinkingLevel: 'LOW',
+        legacyFlashThinkingLevel: 'MEDIUM',
+        data: {'contents': []},
+      );
+      expect(fallbackLevels, ['MEDIUM', 'LOW', null]);
+    });
+
     test('TTS RPM 429 retry does NOT trigger 5m transient penalty', () async {
       int calls = 0;
       installStub((apiKey, modelName, _) {

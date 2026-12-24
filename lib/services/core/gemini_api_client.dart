@@ -129,6 +129,7 @@ class GeminiApiClient {
     'gemini-3.7-flash',
   };
 
+  static final Set<String> _modelsWithoutMediumThinking = {};
   static final Set<String> _modelsWithoutThinkingConfig = {};
 
   static bool _matchesPrefixSet(String modelName, Set<String> prefixes) {
@@ -140,6 +141,10 @@ class GeminiApiClient {
 
   static bool _lacksMinimalThinking(String modelName) {
     return _matchesPrefixSet(modelName, _modelsWithoutMinimalThinking);
+  }
+
+  static bool _lacksMediumThinking(String modelName) {
+    return _matchesPrefixSet(modelName, _modelsWithoutMediumThinking);
   }
 
   static bool _lacksThinkingConfig(String modelName) {
@@ -382,6 +387,7 @@ class GeminiApiClient {
     void Function(String)? onLog,
     int? maxRetries,
     String preferredThinkingLevel = 'LOW',
+    String? legacyFlashThinkingLevel,
   }) async {
     return _executeWithKeyRotation(
       track: track,
@@ -390,6 +396,7 @@ class GeminiApiClient {
       onLog: onLog,
       maxRetriesOverride: maxRetries,
       preferredThinkingLevel: preferredThinkingLevel,
+      legacyFlashThinkingLevel: legacyFlashThinkingLevel,
     );
   }
 
@@ -517,11 +524,13 @@ class GeminiApiClient {
     required Duration receiveTimeout,
     required CancelToken? requestCancelToken,
     String? preferredThinkingLevel,
+    String? legacyFlashThinkingLevel,
     void Function(String)? onLog,
   }) async {
     final url = '$baseUrl/models/$modelName:generateContent';
     final int? semVerKey = ModelSelectorService.resolveSemVerKey(modelName);
 
+    bool hasFallbackFromMedium = false;
     bool hasFallbackFromMinimal = false;
     bool hasFallbackFromLow = false;
     bool shouldPenalizeTransient = false;
@@ -536,11 +545,18 @@ class GeminiApiClient {
           semVerKey != null &&
           semVerKey >= 30000 &&
           !_lacksThinkingConfig(modelName)) {
-        final String desiredLevel = (preferredThinkingLevel ?? 'LOW').toUpperCase();
-        final String effectiveLevel =
-            (desiredLevel == 'MINIMAL' && _lacksMinimalThinking(modelName))
-                ? 'LOW'
-                : desiredLevel;
+        final String baseDesiredLevel = (preferredThinkingLevel ?? 'LOW').toUpperCase();
+        final String desiredLevel = (legacyFlashThinkingLevel != null &&
+                semVerKey >= 30000 &&
+                semVerKey < 30600)
+            ? legacyFlashThinkingLevel.toUpperCase()
+            : baseDesiredLevel;
+        String effectiveLevel = desiredLevel;
+        if (effectiveLevel == 'MEDIUM' && _lacksMediumThinking(modelName)) {
+          effectiveLevel = 'LOW';
+        } else if (effectiveLevel == 'MINIMAL' && _lacksMinimalThinking(modelName)) {
+          effectiveLevel = 'LOW';
+        }
         requestData = Map<String, dynamic>.from(baseRequestData);
         final updatedConfig = baseRequestData.containsKey('generationConfig')
             ? Map<String, dynamic>.from(baseRequestData['generationConfig'] as Map)
@@ -573,6 +589,12 @@ class GeminiApiClient {
         }
 
         if (!isTts && e is DioException && _isThinkingLevelError(e)) {
+          if (sentThinkingLevel == 'MEDIUM' && !hasFallbackFromMedium) {
+            _modelsWithoutMediumThinking.add(modelName.toLowerCase());
+            hasFallbackFromMedium = true;
+            onLog?.call('⚠️ [$modelName] 不支援 thinkingLevel=MEDIUM，已記住並改用 LOW 重試一次。');
+            continue; // 降級重試不消耗 maxRetries
+          }
           if (sentThinkingLevel == 'MINIMAL' && !hasFallbackFromMinimal) {
             _modelsWithoutMinimalThinking.add(modelName.toLowerCase());
             hasFallbackFromMinimal = true;
@@ -705,6 +727,7 @@ class GeminiApiClient {
     void Function(String)? onLog,
     int? maxRetriesOverride,
     String? preferredThinkingLevel,
+    String? legacyFlashThinkingLevel,
   }) async {
     if (data == null && dataBuilder == null) {
       throw ArgumentError('Either data or dataBuilder must be provided.');
@@ -775,6 +798,7 @@ class GeminiApiClient {
           receiveTimeout: receiveTimeout,
           requestCancelToken: requestCancelToken,
           preferredThinkingLevel: preferredThinkingLevel,
+          legacyFlashThinkingLevel: legacyFlashThinkingLevel,
           onLog: onLog,
         );
 
@@ -848,6 +872,7 @@ class GeminiApiClient {
                 receiveTimeout: receiveTimeout,
                 requestCancelToken: requestCancelToken,
                 preferredThinkingLevel: preferredThinkingLevel,
+                legacyFlashThinkingLevel: legacyFlashThinkingLevel,
                 onLog: onLog,
               );
               if (attempt.response != null) {

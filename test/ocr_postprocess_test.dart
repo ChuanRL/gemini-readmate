@@ -108,5 +108,20 @@ void main() {
         'Discount \$19.99 USD',
       );
     });
+
+    test('strips Markdown bold/headings and Zhuyin/tone annotations while keeping currency, LaTeX conversion and other scripts intact', () {
+      expect(
+        OcrService.sanitizeOcrText('### 標題\n**(三)加熱燈絲**\n價格 \$50，電流 \$100\\sim150\\ \\mu\\text{A}\$。'),
+        '標題\n(三)加熱燈絲\n價格 \$50，電流 100~150 μA。',
+      );
+      expect(
+        OcrService.sanitizeOcrText('!怪ㄨㄞˋ物ㄨˋ來ㄌㄞˊ了ㄌㄜ˙，好˙！'),
+        '!怪物來了，好！',
+      );
+      expect(
+        OcrService.sanitizeOcrText('Café, naïve, über, español — مرحبا بالعالم!'),
+        'Café, naïve, über, español — مرحبا بالعالم!',
+      );
+    });
   });
 }

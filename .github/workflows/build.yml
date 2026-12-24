@@ -146,6 +146,26 @@ jobs:
           EOF
           python3 generate_android_locales.py
           
+          cat << 'EOF' > android/app/src/main/res/xml/data_extraction_rules.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <data-extraction-rules>
+              <cloud-backup>
+                  <exclude domain="root" path="." />
+                  <exclude domain="file" path="." />
+                  <exclude domain="database" path="." />
+                  <exclude domain="sharedpref" path="." />
+                  <exclude domain="external" path="." />
+              </cloud-backup>
+              <device-transfer>
+                  <exclude domain="root" path="." />
+                  <exclude domain="file" path="." />
+                  <exclude domain="database" path="." />
+                  <exclude domain="sharedpref" path="." />
+                  <exclude domain="external" path="." />
+              </device-transfer>
+          </data-extraction-rules>
+          EOF
+
           cat << 'EOF' > patch_manifest.py
           import xml.etree.ElementTree as ET
           
@@ -156,11 +176,15 @@ jobs:
           tree = ET.parse(manifest_path)
           root = tree.getroot()
           
-          # Update Label and add localeConfig
+          # Update Label, localeConfig, and disable backup/transfer to prevent Keystore corruption on restore
           app = root.find("application")
           if app is not None:
-              app.set("{http://schemas.android.com/apk/res/android}label", "@string/app_name")
-              app.set("{http://schemas.android.com/apk/res/android}localeConfig", "@xml/locales_config")
+              ns = "{http://schemas.android.com/apk/res/android}"
+              app.set(f"{ns}label", "@string/app_name")
+              app.set(f"{ns}localeConfig", "@xml/locales_config")
+              app.set(f"{ns}allowBackup", "false")
+              app.set(f"{ns}fullBackupContent", "false")
+              app.set(f"{ns}dataExtractionRules", "@xml/data_extraction_rules")
           
           # Add permissions safely
           required_permissions = [
@@ -183,10 +207,56 @@ jobs:
           python3 patch_manifest.py
           
       - name: Setup Keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          cp debug.keystore android/app/debug.keystore
-          cat << 'EOF' >> android/app/build.gradle.kts
-          
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_STORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
+            echo "🔐 Using Release Keystore from GitHub Secrets."
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/app/upload-keystore.jks
+            cat << EOF > android/key.properties
+          storePassword=${ANDROID_STORE_PASSWORD}
+          keyPassword=${ANDROID_KEY_PASSWORD}
+          keyAlias=${ANDROID_KEY_ALIAS}
+          storeFile=upload-keystore.jks
+          EOF
+            cat << 'EOF' >> android/app/build.gradle.kts
+
+          val keystoreProperties = java.util.Properties()
+          val keystorePropertiesFile = rootProject.file("key.properties")
+          if (keystorePropertiesFile.exists()) {
+              java.io.FileInputStream(keystorePropertiesFile).use { keystoreProperties.load(it) }
+          }
+
+          android {
+              signingConfigs {
+                  create("release") {
+                      storeFile = keystoreProperties.getProperty("storeFile")?.let { file(it) }
+                      storePassword = keystoreProperties.getProperty("storePassword")
+                      keyAlias = keystoreProperties.getProperty("keyAlias")
+                      keyPassword = keystoreProperties.getProperty("keyPassword")
+                  }
+              }
+              buildTypes {
+                  getByName("release") {
+                      signingConfig = signingConfigs.getByName("release")
+                  }
+              }
+          }
+          EOF
+            echo "🔑 Release signing certificate fingerprint:"
+            keytool -list -v -keystore android/app/upload-keystore.jks -storepass "$ANDROID_STORE_PASSWORD" -alias "$ANDROID_KEY_ALIAS" | grep -E "SHA256:" || true
+          else
+            if [ "${{ github.ref }}" = "refs/heads/main" ]; then
+              echo "::error::Missing one or more required Release Keystore secrets on main branch (ANDROID_KEYSTORE_BASE64, ANDROID_STORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD). Refusing to publish debug-signed release."
+              exit 1
+            fi
+            echo "::warning::Release Keystore secrets not configured; falling back to debug.keystore for non-main branch CI verification."
+            cp debug.keystore android/app/debug.keystore
+            cat << 'EOF' >> android/app/build.gradle.kts
+
           android {
               signingConfigs {
                   getByName("debug") {
@@ -206,6 +276,9 @@ jobs:
               }
           }
           EOF
+            echo "🔑 Fallback debug signing certificate fingerprint:"
+            keytool -list -v -keystore android/app/debug.keystore -storepass android -alias androiddebugkey | grep -E "SHA256:" || true
+          fi
           
       - name: Install Dependencies
         run: flutter pub get
@@ -220,7 +293,9 @@ jobs:
         run: flutter test
 
       - name: Build APK
-        run: flutter build apk --release
+        run: |
+          echo "Building APK with --build-number=${{ github.run_number }}"
+          flutter build apk --release --build-number=${{ github.run_number }}
         
       - name: Rename APK
         run: |
