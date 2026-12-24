@@ -12,19 +12,25 @@ class TextChunk {
 }
 
 /// 純 Dart 分句、跨塊半句銜接（Carry-Over）與動態分塊引擎：
-/// - 短頁保護（<= 260 字且 isLast）整頁合併為 1 塊，省 TTS RPD
-/// - 多框長頁快啟（(>= 5 句 && >= 80 字) || >= 160 字）先吐出首塊（最多 5 句、上限 180 字）
-/// - 長頁收尾（emittedCount == 1 && isLast && <= 680 字）微幅吸收至 680 字，穩定 2 塊封頂
+/// - 句數主導階梯 [5, 30, 90] 搭配尾巴合併百分比，全程以完整句子切分維持 TTS 語氣
+/// - 短頁對稱保護（<= 8 句 且 <= 260 字）整頁合併為 1 塊，即使 4 框最後一框以 isLast:false 抵達亦不誤拆
+/// - 長頁快啟（>= 9 句 或 > 260 字）先吐出首塊（最多 5 句、上限 180 字）
+/// - 後續尾巴（<= currentTier * 1.5 且 <= 680 字）合併為最後 1 塊，超額依 600 字上限防爆
 class TextChunker {
+  static const List<int> _sentenceTiers = [5, 30, 90];
+  static const int shortPageMaxSentences = 8;
   static const int shortPageMaxChars = 260;
-  static const int fastStartMinSentences = 5;
-  static const int fastStartMinCharsWithSentences = 80;
-  static const int fastStartForceChars = 160;
   static const int firstChunkMaxChars = 180;
-  static const int midStreamFlushMinSentences = 30;
   static const int midStreamFlushMinChars = 550;
   static const int normalChunkMaxChars = 600;
-  static const int secondChunkAbsorbMaxChars = 680;
+  static const int tailAbsorbMaxChars = 680;
+
+  static int _targetTierForEmitted(int emittedCount) {
+    final idx = emittedCount < _sentenceTiers.length
+        ? emittedCount
+        : _sentenceTiers.length - 1;
+    return _sentenceTiers[idx];
+  }
 
   static final RegExp _englishHyphenBreak = RegExp(r'([A-Za-z])-(?:\r?\n|\\n)([a-z])');
   static final RegExp _lineBreakPattern = RegExp(r'\s*(?:\r?\n|\\n)\s*');
@@ -239,8 +245,10 @@ class TextChunker {
       final int totalPendingChars = _pendingSentences.fold<int>(0, (sum, s) => sum + s.length);
 
       if (_emittedCount == 0) {
-        // 短頁保護：整頁結尾且總字數 <= 260 → 1 頁 1 Request
-        if (isLast && totalPendingChars <= shortPageMaxChars) {
+        // 短頁對稱保護：<= 8 句 且 <= 260 字 → 整頁合併為 1 塊，省 TTS RPD
+        if (isLast &&
+            _pendingSentences.length <= shortPageMaxSentences &&
+            totalPendingChars <= shortPageMaxChars) {
           final all = List<String>.from(_pendingSentences);
           _pendingSentences.clear();
           final combined = joinSentences(all);
@@ -251,18 +259,17 @@ class TextChunker {
           break;
         }
 
-        // 多框長頁快啟護欄
+        // 數學對稱快啟門檻：確定非短頁（>= 9 句 或 > 260 字）才搶先切出首塊
         final bool shouldFastStart =
-            (_pendingSentences.length >= fastStartMinSentences &&
-                    totalPendingChars >= fastStartMinCharsWithSentences) ||
-                totalPendingChars >= fastStartForceChars ||
-                (isLast && totalPendingChars > shortPageMaxChars);
+            _pendingSentences.length > shortPageMaxSentences ||
+                totalPendingChars > shortPageMaxChars;
 
         if (!shouldFastStart) break;
 
-        final takeLimit = _pendingSentences.length < fastStartMinSentences
+        final int firstTier = _targetTierForEmitted(0);
+        final takeLimit = _pendingSentences.length < firstTier
             ? _pendingSentences.length
-            : fastStartMinSentences;
+            : firstTier;
         final actualTake = _countWithinChars(takeLimit, firstChunkMaxChars);
         final chunkSentences = _pendingSentences.sublist(0, actualTake);
         _pendingSentences.removeRange(0, actualTake);
@@ -278,19 +285,30 @@ class TextChunker {
         continue;
       }
 
-      // 第二塊起：串流中除非達 30 句或 550 字，否則暫存累積以防多燒 TTS RPD
+      // 第二塊起：串流中依階梯句數 [30, 90...] 或 550 字提前切塊
+      final int currentTier = _targetTierForEmitted(_emittedCount);
       if (!isLast &&
-          _pendingSentences.length < midStreamFlushMinSentences &&
+          _pendingSentences.length < currentTier &&
           totalPendingChars < midStreamFlushMinChars) {
         break;
       }
 
-      // 第 2 塊收尾若 <= 680 字，微幅吸收確保 261–780 字雙頁穩定 2 塊封頂
-      final int maxChars =
-          (isLast && _emittedCount == 1 && totalPendingChars <= secondChunkAbsorbMaxChars)
-              ? secondChunkAbsorbMaxChars
-              : normalChunkMaxChars;
-      final actualTake = _countWithinChars(_pendingSentences.length, maxChars);
+      // 50% 尾巴合併（上限 680 字防 TTS 逾時／TPM 爆表）；超出則依 600 字上限分塊
+      final int tailAbsorbLimit = (currentTier * 1.5).round();
+      if (isLast &&
+          _pendingSentences.length <= tailAbsorbLimit &&
+          totalPendingChars <= tailAbsorbMaxChars) {
+        final all = List<String>.from(_pendingSentences);
+        _pendingSentences.clear();
+        final combined = joinSentences(all);
+        if (combined.trim().isNotEmpty) {
+          emitted.add(TextChunk(sentences: all, text: combined, isEndOfBlock: true));
+          _emittedCount++;
+        }
+        break;
+      }
+
+      final actualTake = _countWithinChars(_pendingSentences.length, normalChunkMaxChars);
       final chunkSentences = _pendingSentences.sublist(0, actualTake);
       _pendingSentences.removeRange(0, actualTake);
       final combined = joinSentences(chunkSentences);

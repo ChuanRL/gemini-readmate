@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -29,6 +30,43 @@ class _FakeHttpClientAdapter implements HttpClientAdapter {
     final modelName = modelMatch?.group(1) ?? '';
 
     final result = _responder(apiKey, modelName, options);
+    final payload = result.body is String ? result.body as String : jsonEncode(result.body);
+    return ResponseBody.fromString(
+      payload,
+      result.statusCode,
+      headers: {
+        Headers.contentTypeHeader: [Headers.jsonContentType],
+      },
+    );
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
+
+typedef _AsyncStubResponder = Future<({int statusCode, dynamic body})> Function(
+  String apiKey,
+  String modelName,
+  RequestOptions options,
+  Future<void>? cancelFuture,
+);
+
+class _FakeAsyncHttpClientAdapter implements HttpClientAdapter {
+  _FakeAsyncHttpClientAdapter(this._responder);
+
+  final _AsyncStubResponder _responder;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
+    final apiKey = (options.headers['x-goog-api-key'] ?? '').toString();
+    final modelMatch = RegExp(r'/models/([^:]+):').firstMatch(options.path);
+    final modelName = modelMatch?.group(1) ?? '';
+
+    final result = await _responder(apiKey, modelName, options, cancelFuture);
     final payload = result.body is String ? result.body as String : jsonEncode(result.body);
     return ResponseBody.fromString(
       payload,
@@ -93,6 +131,7 @@ void main() {
     GeminiApiClient.resetKeyCursors(clearModelCache: true);
     GeminiApiClient.debugResetTransientPenalties();
     GeminiApiClient.debugTransientRescueDelay = Duration.zero;
+    GeminiApiClient.debugHedgeDelay = null;
   });
 
   tearDown(() {
@@ -100,6 +139,7 @@ void main() {
     GeminiApiClient.debugKeysProvider = null;
     GeminiApiClient.debugResetTransientPenalties();
     GeminiApiClient.debugTransientRescueDelay = const Duration(milliseconds: 1500);
+    GeminiApiClient.debugHedgeDelay = null;
     GeminiApiClient.resetKeyCursors(clearModelCache: true);
     RpdCacheService.resetForTest();
   });
@@ -581,6 +621,337 @@ void main() {
       expect(RpdCacheService.isModelBlocked('key-1', 'model-b'), isTrue);
       expect(RpdCacheService.isModelCoolingDown('key-2', 'model-a'), isTrue);
       expect(RpdCacheService.isModelCoolingDown('key-2', 'model-b'), isTrue);
+    });
+  });
+
+  group('Batch 7D: level-scoped circuit breaker, MEDIUM 25s timeout, and staggered hedging', () {
+    void installAsyncStub(_AsyncStubResponder responder, {List<String> keys = const ['key-1', 'key-2']}) {
+      GeminiApiClient.debugKeysProvider = () async => keys;
+      GeminiApiClient.debugDioFactory = ({void Function(String)? onLog, Duration receiveTimeout = const Duration(seconds: 120)}) {
+        final dio = Dio(BaseOptions(receiveTimeout: receiveTimeout));
+        dio.httpClientAdapter = _FakeAsyncHttpClientAdapter(responder);
+        return dio;
+      };
+    }
+
+    Future<({int statusCode, dynamic body})> waitOrCancel(
+      Duration delay,
+      Future<void>? cancelFuture,
+      RequestOptions options,
+      ({int statusCode, dynamic body}) response,
+      void Function() onCancelled,
+    ) {
+      final c = Completer<({int statusCode, dynamic body})>();
+      final timer = Timer(delay, () {
+        if (!c.isCompleted) c.complete(response);
+      });
+      cancelFuture?.then((_) {
+        timer.cancel();
+        onCancelled();
+        if (!c.isCompleted) {
+          c.completeError(DioException.requestCancelled(requestOptions: options, reason: 'cancelled'));
+        }
+      });
+      return c.future;
+    }
+
+    test('Level-scoped penalty isolates MEDIUM timeout from LOW and sets 25s timeout only for MEDIUM', () async {
+      final recordedTimeouts = <String, Duration?>{};
+      final calledOrder = <String>[];
+
+      installAsyncStub((apiKey, modelName, options, cancelFuture) async {
+        final cfg = (options.data as Map)['generationConfig'] as Map?;
+        final level = (cfg?['thinkingConfig'] as Map?)?['thinkingLevel'] as String? ?? 'DEFAULT';
+        final key = '$modelName:$level';
+        recordedTimeouts[key] = options.receiveTimeout;
+        calledOrder.add(key);
+        if (key == 'gemini-3-flash-preview:MEDIUM') {
+          throw DioException(requestOptions: options, type: DioExceptionType.receiveTimeout);
+        }
+        return (statusCode: 200, body: _okBody());
+      });
+
+      // Phase 2 MEDIUM on gemini-3-flash-preview times out (25s) -> falls through to gemini-helium:LOW (20s)
+      final p2Resp = await GeminiApiClient.executeVisionTask(
+        track: QuotaTrack.layout,
+        topModels: ['gemini-3-flash-preview', 'gemini-helium'],
+        preferredThinkingLevel: 'LOW',
+        legacyFlashThinkingLevel: 'MEDIUM',
+        data: {'contents': []},
+      );
+      expect(p2Resp.statusCode, 200);
+      expect(recordedTimeouts['gemini-3-flash-preview:MEDIUM'], const Duration(seconds: 25));
+      expect(recordedTimeouts['gemini-helium:LOW'], const Duration(seconds: 20));
+      expect(GeminiApiClient.debugIsModelPenalized('gemini-3-flash-preview', thinkingLevel: 'MEDIUM'), isTrue);
+      expect(GeminiApiClient.debugIsModelPenalized('gemini-3-flash-preview', thinkingLevel: 'LOW'), isFalse);
+
+      // Phase 1 LOW still ranks gemini-3-flash-preview FIRST (not dragged down by MEDIUM penalty!)
+      calledOrder.clear();
+      await GeminiApiClient.executeVisionTask(
+        track: QuotaTrack.layout,
+        topModels: ['gemini-3-flash-preview', 'gemini-helium'],
+        preferredThinkingLevel: 'LOW',
+        data: {'contents': []},
+      );
+      expect(calledOrder, ['gemini-3-flash-preview:LOW']);
+
+      // Phase 2 MEDIUM moves gemini-3-flash-preview to tail behind gemini-helium
+      calledOrder.clear();
+      await GeminiApiClient.executeVisionTask(
+        track: QuotaTrack.layout,
+        topModels: ['gemini-3-flash-preview', 'gemini-helium'],
+        preferredThinkingLevel: 'LOW',
+        legacyFlashThinkingLevel: 'MEDIUM',
+        data: {'contents': []},
+      );
+      expect(calledOrder, ['gemini-helium:LOW']);
+    });
+
+    test('Staggered hedging: Model A returning 200 before hedgeDelay never dispatches Model B', () async {
+      GeminiApiClient.debugHedgeDelay = const Duration(milliseconds: 80);
+      final called = <String>[];
+      installAsyncStub((apiKey, modelName, options, cancelFuture) async {
+        called.add(modelName);
+        return (statusCode: 200, body: _okBody());
+      });
+
+      final resp = await GeminiApiClient.executeVisionTask(
+        track: QuotaTrack.layout,
+        topModels: ['model-a', 'model-b'],
+        data: {'contents': []},
+      );
+      expect(resp.statusCode, 200);
+      expect(called, ['model-a']);
+      expect(GeminiApiClient.debugIsModelPenalized('model-a'), isFalse);
+      expect(GeminiApiClient.debugIsModelPenalized('model-b'), isFalse);
+    });
+
+    test('Staggered hedging: hung Model A dispatches Model B which wins, cancels A, and penalizes A only', () async {
+      GeminiApiClient.debugHedgeDelay = const Duration(milliseconds: 30);
+      final called = <String>[];
+      bool aCancelled = false;
+      installAsyncStub((apiKey, modelName, options, cancelFuture) {
+        called.add(modelName);
+        if (modelName == 'model-a') {
+          return waitOrCancel(
+            const Duration(seconds: 5),
+            cancelFuture,
+            options,
+            (statusCode: 200, body: _okBody()),
+            () => aCancelled = true,
+          );
+        }
+        return waitOrCancel(
+          const Duration(milliseconds: 10),
+          cancelFuture,
+          options,
+          (statusCode: 200, body: _okBody()),
+          () {},
+        );
+      });
+
+      final resp = await GeminiApiClient.executeVisionTask(
+        track: QuotaTrack.layout,
+        topModels: ['model-a', 'model-b'],
+        data: {'contents': []},
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(resp.statusCode, 200);
+      expect(called, ['model-a', 'model-b']);
+      expect(aCancelled, isTrue);
+      expect(GeminiApiClient.debugIsModelPenalized('model-a'), isTrue);
+      expect(GeminiApiClient.debugIsModelPenalized('model-b'), isFalse);
+      expect(RpdCacheService.isModelCoolingDown('key-1', 'model-a'), isFalse);
+      expect(GeminiApiClient.debugGetKeyIndex(QuotaTrack.layout), 0);
+    });
+
+    test('Staggered hedging: if Model A wins after Model B starts, Model B is cancelled and NOT penalized', () async {
+      GeminiApiClient.debugHedgeDelay = const Duration(milliseconds: 25);
+      final called = <String>[];
+      bool bCancelled = false;
+      installAsyncStub((apiKey, modelName, options, cancelFuture) {
+        called.add(modelName);
+        if (modelName == 'model-a') {
+          return waitOrCancel(
+            const Duration(milliseconds: 55),
+            cancelFuture,
+            options,
+            (statusCode: 200, body: _okBody()),
+            () {},
+          );
+        }
+        return waitOrCancel(
+          const Duration(seconds: 5),
+          cancelFuture,
+          options,
+          (statusCode: 200, body: _okBody()),
+          () => bCancelled = true,
+        );
+      });
+
+      final resp = await GeminiApiClient.executeVisionTask(
+        track: QuotaTrack.layout,
+        topModels: ['model-a', 'model-b'],
+        data: {'contents': []},
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(resp.statusCode, 200);
+      expect(called, ['model-a', 'model-b']);
+      expect(bCancelled, isTrue);
+      expect(GeminiApiClient.debugIsModelPenalized('model-a'), isFalse);
+      expect(GeminiApiClient.debugIsModelPenalized('model-b'), isFalse);
+    });
+
+    test('Staggered hedging: fast 503 on Model A switches to Model B immediately without waiting hedgeDelay', () async {
+      GeminiApiClient.debugHedgeDelay = const Duration(seconds: 5);
+      final sw = Stopwatch()..start();
+      final called = <String>[];
+      installAsyncStub((apiKey, modelName, options, cancelFuture) async {
+        called.add(modelName);
+        if (modelName == 'model-a') {
+          return (statusCode: 503, body: _serviceUnavailableBody());
+        }
+        return (statusCode: 200, body: _okBody());
+      });
+
+      final resp = await GeminiApiClient.executeVisionTask(
+        track: QuotaTrack.layout,
+        topModels: ['model-a', 'model-b'],
+        data: {'contents': []},
+      );
+      sw.stop();
+      expect(resp.statusCode, 200);
+      expect(called, ['model-a', 'model-b']);
+      expect(sw.elapsedMilliseconds, lessThan(1000));
+    });
+
+    test('Staggered hedging: both failing accounts mixed RPD+503 and double-RPD accurately', () async {
+      GeminiApiClient.debugHedgeDelay = const Duration(milliseconds: 25);
+
+      // Mixed: A=RPD, B=503 on single key -> cursor stays 0, throws transient error
+      installAsyncStub((apiKey, modelName, options, cancelFuture) {
+        if (modelName == 'model-a') {
+          return waitOrCancel(
+            const Duration(milliseconds: 45),
+            cancelFuture,
+            options,
+            (statusCode: 429, body: _rpdBody()),
+            () {},
+          );
+        }
+        return waitOrCancel(
+          const Duration(milliseconds: 15),
+          cancelFuture,
+          options,
+          (statusCode: 503, body: _serviceUnavailableBody()),
+          () {},
+        );
+      }, keys: const ['only-key']);
+
+      await expectLater(
+        GeminiApiClient.executeVisionTask(
+          track: QuotaTrack.layout,
+          topModels: ['model-a', 'model-b'],
+          data: {'contents': []},
+        ),
+        throwsA(predicate((e) => e.toString().contains('ALL_MODELS_TEMPORARILY_UNAVAILABLE'))),
+      );
+      expect(GeminiApiClient.debugGetKeyIndex(QuotaTrack.layout), 0);
+      expect(RpdCacheService.isModelCoolingDown('only-key', 'model-a'), isTrue);
+      expect(RpdCacheService.isModelCoolingDown('only-key', 'model-b'), isFalse);
+
+      // Double RPD on single key -> advances cursor & throws QUOTA_EXCEEDED
+      RpdCacheService.resetForTest();
+      await RpdCacheService.init();
+      GeminiApiClient.debugResetTransientPenalties();
+      installAsyncStub((apiKey, modelName, options, cancelFuture) {
+        return waitOrCancel(
+          Duration(milliseconds: modelName == 'model-c' ? 45 : 15),
+          cancelFuture,
+          options,
+          (statusCode: 429, body: _rpdBody()),
+          () {},
+        );
+      }, keys: const ['key-x']);
+
+      await expectLater(
+        GeminiApiClient.executeVisionTask(
+          track: QuotaTrack.layout,
+          topModels: ['model-c', 'model-d'],
+          data: {'contents': []},
+        ),
+        throwsA(predicate((e) => e.toString().contains('QUOTA_EXCEEDED'))),
+      );
+      expect(RpdCacheService.isModelCoolingDown('key-x', 'model-c'), isTrue);
+      expect(RpdCacheService.isModelCoolingDown('key-x', 'model-d'), isTrue);
+    });
+
+    test('Staggered hedging: parent cancel propagates USER_CANCELLED to both A and B cleanly', () async {
+      GeminiApiClient.debugHedgeDelay = const Duration(milliseconds: 25);
+      bool aCancelled = false;
+      bool bCancelled = false;
+      installAsyncStub((apiKey, modelName, options, cancelFuture) {
+        return waitOrCancel(
+          const Duration(seconds: 5),
+          cancelFuture,
+          options,
+          (statusCode: 200, body: _okBody()),
+          () {
+            if (modelName == 'model-a') aCancelled = true;
+            if (modelName == 'model-b') bCancelled = true;
+          },
+        );
+      });
+
+      final future = GeminiApiClient.executeVisionTask(
+        track: QuotaTrack.layout,
+        topModels: ['model-a', 'model-b'],
+        data: {'contents': []},
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 55));
+      GeminiApiClient.cancelRequest();
+
+      await expectLater(
+        future,
+        throwsA(predicate((e) =>
+            e is DioException &&
+            e.type == DioExceptionType.cancel &&
+            e.message == 'USER_CANCELLED')),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(aCancelled, isTrue);
+      expect(bCancelled, isTrue);
+      expect(GeminiApiClient.debugIsModelPenalized('model-a'), isFalse);
+      expect(GeminiApiClient.debugIsModelPenalized('model-b'), isFalse);
+    });
+
+    test('OCR and TTS tracks never trigger staggered hedging', () async {
+      GeminiApiClient.debugHedgeDelay = const Duration(milliseconds: 20);
+      final called = <String>[];
+      installAsyncStub((apiKey, modelName, options, cancelFuture) {
+        called.add(modelName);
+        return waitOrCancel(
+          const Duration(milliseconds: 70),
+          cancelFuture,
+          options,
+          (statusCode: 200, body: _okBody()),
+          () {},
+        );
+      });
+
+      await GeminiApiClient.executeVisionTask(
+        track: QuotaTrack.ocr,
+        topModels: ['ocr-a', 'ocr-b'],
+        data: {'contents': []},
+      );
+      expect(called, ['ocr-a']);
+
+      called.clear();
+      await GeminiApiClient.executeTtsTask(
+        topModels: ['tts-a', 'tts-b'],
+        dataBuilder: (_) => {'contents': []},
+      );
+      expect(called, ['tts-a']);
     });
   });
 }
