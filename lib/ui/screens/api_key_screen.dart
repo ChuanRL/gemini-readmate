@@ -81,6 +81,8 @@ class _ApiKeyScreenState extends State<ApiKeyScreen> {
               TextField(
                 controller: _keyController,
                 obscureText: _isObscured,
+                autocorrect: false,
+                enableSuggestions: false,
                 enableInteractiveSelection: true,
                 decoration: InputDecoration(
                   labelText: l10n.api_key_hint,

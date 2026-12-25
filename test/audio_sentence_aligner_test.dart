@@ -1,3 +1,4 @@
+import 'dart:isolate';
 import 'dart:math';
 import 'dart:typed_data';
 
@@ -77,6 +78,34 @@ Uint8List _buildPcmWavWithPauses({
   return out.toBytes();
 }
 
+class _FakeStateWithUnsendableFields {
+  final Future<void> unsendableFuture = Future<void>.value();
+  final ReceivePort unsendablePort = ReceivePort();
+  String label = 'camera_state';
+
+  Future<({Duration? duration, List<Duration> starts})> runInsideNestedClosure(
+    Uint8List wavBytes,
+    List<String> sentences,
+  ) async {
+    Future<({Duration? duration, List<Duration> starts})> inner() async {
+      // 模擬 _CameraReaderScreenState._prefetchNextChunks 內同層閉包捕獲 this 與不可序列化欄位
+      final localCopy = List<String>.from(sentences);
+      Future<({Duration? duration, List<Duration> starts})> onAudioReceived() async {
+        // 引用 this 迫使父層閉包 Context 持有 _FakeStateWithUnsendableFields（含 Future / ReceivePort）
+        expect(label, 'camera_state');
+        expect(unsendableFuture, isA<Future<void>>());
+        return AudioSentenceAligner.analyzeWavInBackground(wavBytes, localCopy);
+      }
+      return onAudioReceived();
+    }
+    return inner();
+  }
+
+  void dispose() {
+    unsendablePort.close();
+  }
+}
+
 void main() {
   group('AudioSentenceAligner', () {
     test('snaps boundaries to breath-pause midpoints and handles odd-sized RIFF subchunks', () {
@@ -134,6 +163,32 @@ void main() {
       expect(AudioSentenceAligner.resolveActiveSentenceIndex(starts, const Duration(milliseconds: 2050)), 1);
       expect(AudioSentenceAligner.resolveActiveSentenceIndex(starts, const Duration(milliseconds: 3899)), 1);
       expect(AudioSentenceAligner.resolveActiveSentenceIndex(starts, const Duration(milliseconds: 5500)), 2);
+    });
+
+    test('analyzeWavInBackground succeeds inside nested closure holding unsendable Future and ReceivePort', () async {
+      final holder = _FakeStateWithUnsendableFields();
+      addTearDown(holder.dispose);
+
+      final wav = _buildPcmWavWithPauses(
+        segments: [
+          (durationMs: 1900, amplitude: 0.45),
+          (durationMs: 300, amplitude: 0.0),
+          (durationMs: 1700, amplitude: 0.45),
+          (durationMs: 300, amplitude: 0.0),
+          (durationMs: 1800, amplitude: 0.45),
+        ],
+      );
+
+      final res = await holder.runInsideNestedClosure(
+        wav,
+        const ['第一句話有八個字。', '第二句話也有八字。', '第三句話也有八字。'],
+      );
+
+      expect(res.duration, const Duration(milliseconds: 6000));
+      expect(res.starts, hasLength(3));
+      expect(res.starts[0], Duration.zero);
+      expect((res.starts[1].inMilliseconds - 2050).abs(), lessThan(40));
+      expect((res.starts[2].inMilliseconds - 4050).abs(), lessThan(40));
     });
   });
 }

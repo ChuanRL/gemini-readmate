@@ -1,3 +1,4 @@
+import 'dart:isolate';
 import 'dart:math';
 import 'dart:typed_data';
 
@@ -310,6 +311,33 @@ class AudioSentenceAligner {
     }
 
     return starts;
+  }
+
+  /// 於獨立 Isolate 計算 WAV 時長與換氣停頓句首時間：
+  /// 必須位於 static 函式內呼叫 Isolate.run，物理隔絕呼叫端實例方法／State 詞法 Context。
+  static Future<({Duration? duration, List<Duration> starts})>
+      analyzeWavInBackground(
+    Uint8List wavBytes,
+    List<String> sentences,
+  ) {
+    final safeSentences = List<String>.from(sentences);
+    return Isolate.run(() {
+      final dur = estimateWavDuration(wavBytes);
+      if (dur == null) {
+        return (
+          duration: null,
+          starts: List<Duration>.filled(safeSentences.length, Duration.zero),
+        );
+      }
+      return (
+        duration: dur,
+        starts: align(
+          sentences: safeSentences,
+          totalDuration: dur,
+          wavBytes: wavBytes,
+        ),
+      );
+    });
   }
 
   /// 依目前播放位置查詢對應句索引

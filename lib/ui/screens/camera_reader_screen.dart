@@ -1,6 +1,5 @@
 import 'dart:io';
 import 'dart:async';
-import 'dart:isolate';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:camera/camera.dart';
@@ -130,6 +129,7 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
   void initState() {
     super.initState();
     _initAppInfo();
+    unawaited(_cleanupStaleTempAudioFiles());
     unawaited(GeminiService.prewarmModels());
     _initCameraWithPermission();
     _initAudioPlayer();
@@ -204,6 +204,27 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
           }
         } catch (_) {}
       }
+    }
+  }
+
+  Future<void> _cleanupStaleTempAudioFiles() async {
+    try {
+      final tempDir = await getTemporaryDirectory();
+      final stalePattern = RegExp(r'^p\d+_chunk_\d+\.(wav|mp3|ogg)$');
+      for (final entity in tempDir.listSync()) {
+        if (entity is File) {
+          final name = entity.uri.pathSegments.isNotEmpty
+              ? entity.uri.pathSegments.last
+              : '';
+          if (stalePattern.hasMatch(name)) {
+            try {
+              entity.deleteSync();
+            } catch (_) {}
+          }
+        }
+      }
+    } catch (_) {
+      // 忽略暫存目錄清理例外，不影響畫面啟動
     }
   }
 
@@ -704,6 +725,19 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
             final stopwatch = Stopwatch()..start();
             // 呼叫語音 TTS 背景服務 (No await)
             () async {
+              String? pendingTempFilePath;
+              void deletePendingTempFile() {
+                final path = pendingTempFilePath;
+                if (path == null) return;
+                pendingTempFilePath = null;
+                try {
+                  final f = File(path);
+                  if (f.existsSync()) {
+                    f.deleteSync();
+                  }
+                } catch (_) {}
+              }
+
               try {
                 await GeminiService.generateAudioFromBlocks(
                   blocks: [
@@ -725,44 +759,39 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
                     if (mimeType.contains('wav')) ext = '.wav';
                     if (mimeType.contains('ogg')) ext = '.ogg';
                     final file = File('${tempDir.path}/p${sessionId}_chunk_$i$ext');
+                    pendingTempFilePath = file.path;
                     await file.writeAsBytes(audioBytes, flush: true);
 
-                    if (!mounted || sessionId != _pageSessionId) return;
+                    if (!mounted || sessionId != _pageSessionId) {
+                      deletePendingTempFile();
+                      return;
+                    }
 
-                    // 本地計算 WAV 換氣停頓對齊（絕不捕捉 this / chunk 進 Isolate，零 API 消耗）
+                    // 透過純 static 函式在背景 Isolate 計算 WAV 換氣停頓對齊（物理隔絕 this / State Context）
                     final bool isWav = mimeType.toLowerCase().contains('wav');
                     final chunkSentences = List<String>.from(chunk.sentences);
                     Duration? wavDuration;
                     List<Duration> alignedStarts =
                         List<Duration>.filled(chunkSentences.length, Duration.zero);
                     if (isWav) {
-                      final alignRes = await Isolate.run(() {
-                        final dur = AudioSentenceAligner.estimateWavDuration(audioBytes);
-                        if (dur == null) {
-                          return (
-                            duration: null,
-                            starts: List<Duration>.filled(chunkSentences.length, Duration.zero),
-                          );
-                        }
-                        return (
-                          duration: dur,
-                          starts: AudioSentenceAligner.align(
-                            sentences: chunkSentences,
-                            totalDuration: dur,
-                            wavBytes: audioBytes,
-                          ),
-                        );
-                      });
+                      final alignRes = await AudioSentenceAligner.analyzeWavInBackground(
+                        audioBytes,
+                        chunkSentences,
+                      );
                       wavDuration = alignRes.duration;
                       alignedStarts = alignRes.starts;
                     }
 
-                    if (!mounted || sessionId != _pageSessionId) return;
+                    if (!mounted || sessionId != _pageSessionId) {
+                      deletePendingTempFile();
+                      return;
+                    }
                     chunk.audioDuration = wavDuration;
                     chunk.sentenceStarts = alignedStarts;
                     chunk.audioFilePath = file.path;
                     chunk.isReady = true;
                     chunk.isFetching = false;
+                    pendingTempFilePath = null;
                     _addDebugLog('✅ Chunk ${i + 1} 下載完成 (${stopwatch.elapsedMilliseconds}ms)');
 
                     // 如果目前處於朗讀狀態，且未在起播／播放中，且正是下一個待播區塊，立刻播放！
@@ -775,6 +804,9 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
                   },
                 );
               } catch (e) {
+                if (!chunk.isReady) {
+                  deletePendingTempFile();
+                }
                 if (!mounted || sessionId != _pageSessionId) return;
                 chunk.isError = true;
                 chunk.isFetching = false;
@@ -930,7 +962,13 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
           return path != null && File(path).existsSync();
         });
         if (!hasLocalFile) {
-          _addDebugLog('⚠️ 本地暫存音訊已被系統清理，請重新掃描此頁（不自動呼叫 API）');
+          final hasRecordedFile = _chunks.any((c) => c.audioFilePath != null);
+          final hasFailedChunks = _chunks.any((c) => c.isError);
+          if (hasFailedChunks && !hasRecordedFile) {
+            _addDebugLog('⚠️ 此頁音訊生成或處理失敗，請重新掃描此頁（不自動呼叫 API）');
+          } else {
+            _addDebugLog('⚠️ 本地暫存音訊已被系統清理，請重新掃描此頁（不自動呼叫 API）');
+          }
           return;
         }
         _currentPlayingIndex = -1;

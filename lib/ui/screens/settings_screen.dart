@@ -94,6 +94,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             TextField(
               controller: _apiKeyControllers[i],
               obscureText: _isApiKeyObscured[i],
+              autocorrect: false,
+              enableSuggestions: false,
               decoration: InputDecoration(
                 filled: true,
                 fillColor: Colors.white,

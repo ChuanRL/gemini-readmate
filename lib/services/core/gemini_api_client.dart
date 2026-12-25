@@ -10,34 +10,33 @@ import 'rpd_cache_service.dart';
 /// 三軌獨立 API Key 游標，避免某一軌額滿拖累其他軌道
 enum QuotaTrack { layout, ocr, tts }
 
-class _AttemptLevelState {
-  _AttemptLevelState(this.effectiveLevel);
+class _RollingInFlight {
+  _RollingInFlight({
+    required this.order,
+    required this.modelName,
+    required this.effectiveLevel,
+    required this.token,
+    required this.launchedAt,
+  });
+
+  final int order;
+  final String modelName;
   String effectiveLevel;
+  final CancelToken token;
+  final DateTime launchedAt;
+  bool hedgeLost = false;
 }
 
-typedef _ModelAttemptResult = ({
-  Response? response,
-  bool exhaustedOrBlocked,
-  String effectiveLevel,
-  bool hedgeLost,
-});
-
-class _HedgeOutcome {
-  const _HedgeOutcome({
+class _RollingHedgeOutcome {
+  const _RollingHedgeOutcome({
     this.winner,
     this.userCancelError,
-    this.aFailedFast = false,
-    this.bothFailed = false,
-    this.resultA,
-    this.resultB,
+    this.exhaustedOrBlockedCount = 0,
   });
 
   final Response? winner;
   final Object? userCancelError;
-  final bool aFailedFast;
-  final bool bothFailed;
-  final _ModelAttemptResult? resultA;
-  final _ModelAttemptResult? resultB;
+  final int exhaustedOrBlockedCount;
 }
 
 class GeminiApiClient {
@@ -58,6 +57,37 @@ class GeminiApiClient {
 
   static const Duration _transientPenaltyDuration = Duration(minutes: 5);
   static final Map<String, DateTime> _transientPenaltyUntil = {};
+  static final RegExp _googleKeyPattern = RegExp(r'AIza[A-Za-z0-9_\-]{10,}');
+  static final RegExp _aqKeyPattern = RegExp(r'AQ\.Ab8[A-Za-z0-9_\-\.]{10,}');
+  static List<String> _activeKeysForRedaction = const [];
+
+  @visibleForTesting
+  static String redactSensitiveText(
+    String input, {
+    List<String> knownKeys = const [],
+  }) {
+    var out = input;
+    for (final key in knownKeys) {
+      final trimmed = key.trim();
+      if (trimmed.length >= 8) {
+        out = out.replaceAll(trimmed, '[REDACTED_KEY]');
+      }
+    }
+    out = out.replaceAll(_googleKeyPattern, '[REDACTED_KEY]');
+    out = out.replaceAll(_aqKeyPattern, '[REDACTED_KEY]');
+    return out;
+  }
+
+  static void Function(String)? _wrapRedactedLog(
+    void Function(String)? onLog, {
+    List<String>? extraKeys,
+  }) {
+    if (onLog == null) return null;
+    return (String message) {
+      final keys = extraKeys ?? _activeKeysForRedaction;
+      onLog(redactSensitiveText(message, knownKeys: keys));
+    };
+  }
 
   @visibleForTesting
   static Duration debugTransientRescueDelay = const Duration(milliseconds: 1500);
@@ -126,6 +156,11 @@ class GeminiApiClient {
   static void _penalizeModel(String modelName, String effectiveLevel) {
     _transientPenaltyUntil[_penaltyKey(modelName, effectiveLevel)] =
         DateTime.now().add(_transientPenaltyDuration);
+  }
+
+  static bool _isModelPenalized(String modelName, String effectiveLevel) {
+    final until = _transientPenaltyUntil[_penaltyKey(modelName, effectiveLevel)];
+    return until != null && DateTime.now().isBefore(until);
   }
 
   static void _clearModelPenalty(String modelName, String effectiveLevel) {
@@ -282,6 +317,7 @@ class GeminiApiClient {
     void Function(String)? onLog,
     Duration receiveTimeout = const Duration(seconds: 120),
   }) {
+    final safeLog = _wrapRedactedLog(onLog);
     final dio = Dio(BaseOptions(
       connectTimeout: const Duration(seconds: 15),
       receiveTimeout: receiveTimeout,
@@ -289,7 +325,7 @@ class GeminiApiClient {
     dio.interceptors.add(
       InterceptorsWrapper(
         onRequest: (options, handler) {
-          if (options.path.contains(':generateContent') && onLog != null) {
+          if (options.path.contains(':generateContent') && safeLog != null) {
             try {
               final data = options.data as Map<String, dynamic>;
               final config = data['generationConfig'] as Map<String, dynamic>?;
@@ -298,7 +334,7 @@ class GeminiApiClient {
               final thinkingLevel = config?['thinkingConfig']?['thinkingLevel'] ?? 'Default';
               final modelMatch = RegExp(r'/models/([^:]+):').firstMatch(options.path);
               final modelLabel = modelMatch?.group(1) ?? 'Unknown';
-              onLog('🔎 [SYS_CONFIG] Model: $modelLabel | Thinking: $thinkingLevel | Modalities: $modalities | Schema: ${hasSchema ? "Yes" : "None"}');
+              safeLog('🔎 [SYS_CONFIG] Model: $modelLabel | Thinking: $thinkingLevel | Modalities: $modalities | Schema: ${hasSchema ? "Yes" : "None"}');
             } catch (_) {
               // 忽略日誌攔截器解析例外，避免影響 API 呼叫
             }
@@ -306,14 +342,14 @@ class GeminiApiClient {
           return handler.next(options);
         },
         onResponse: (response, handler) {
-          if (response.requestOptions.path.contains(':generateContent') && onLog != null) {
+          if (response.requestOptions.path.contains(':generateContent') && safeLog != null) {
             try {
               final data = response.data as Map<String, dynamic>;
               final usage = data['usageMetadata'] as Map<String, dynamic>?;
               if (usage != null) {
                 final thoughts = usage['thoughtsTokenCount'];
                 final thoughtsStr = thoughts != null ? ', Thoughts: $thoughts' : '';
-                onLog('✅ [META_USAGE] HTTP 200 | InTokens: ${usage["promptTokenCount"]}, OutTokens: ${usage["candidatesTokenCount"]}$thoughtsStr');
+                safeLog('✅ [META_USAGE] HTTP 200 | InTokens: ${usage["promptTokenCount"]}, OutTokens: ${usage["candidatesTokenCount"]}$thoughtsStr');
               }
             } catch (_) {
               // 忽略日誌攔截器解析例外，避免影響 API 呼叫
@@ -322,8 +358,15 @@ class GeminiApiClient {
           return handler.next(response);
         },
         onError: (DioException e, handler) {
-          if (e.requestOptions.path.contains(':generateContent') && onLog != null) {
-            onLog('❌ [API_ERROR] HTTP ${e.response?.statusCode}: ${e.message}');
+          final hedgeLostFn = e.requestOptions.extra['isHedgeLost'] as bool Function()?;
+          final bool isHedgeCancel = _isCancelException(e) &&
+              ((hedgeLostFn?.call() ?? false) ||
+                  e.error?.toString() == 'HEDGED_LOST' ||
+                  (e.message?.contains('HEDGED_LOST') ?? false));
+          if (!isHedgeCancel &&
+              e.requestOptions.path.contains(':generateContent') &&
+              safeLog != null) {
+            safeLog('❌ [API_ERROR] HTTP ${e.response?.statusCode}: ${e.message}');
           }
           return handler.next(e);
         },
@@ -338,8 +381,10 @@ class GeminiApiClient {
   }) async {
     final keys = await StorageService.getValidApiKeys();
     if (keys.isEmpty) throw Exception('API Key is missing');
+    _activeKeysForRedaction = keys;
+    final safeLog = _wrapRedactedLog(onLog, extraKeys: keys);
 
-    final dio = createDio(onLog: onLog);
+    final dio = createDio(onLog: safeLog);
     final baseUrl = getBaseUrl();
     final effectiveCancelToken = requestCancelToken ?? cancelToken;
     Object? lastError;
@@ -601,7 +646,12 @@ class GeminiApiClient {
   // 核心執行引擎：三軌獨立 Key 輪替 + 模型備援 + RPD 持久化冷卻
   // ═══════════════════════════════════════════════════════════════
 
-  static Future<_ModelAttemptResult> _tryModelWithThinkingFallback({
+  static Future<({
+    Response? response,
+    bool exhaustedOrBlocked,
+    String effectiveLevel,
+    bool hedgeLost,
+  })> _tryModelWithThinkingFallback({
     required Dio dio,
     required String baseUrl,
     required String apiKey,
@@ -678,6 +728,9 @@ class GeminiApiClient {
           options: Options(
             headers: {'x-goog-api-key': apiKey},
             receiveTimeout: effectiveReceiveTimeout,
+            extra: {
+              if (isHedgeLost != null) 'isHedgeLost': isHedgeLost,
+            },
           ),
         );
         // 一旦成功回傳 HTTP 200（且非對沖敗北之遲到回應），立即解除對應等級之 5 分鐘短期降級
@@ -850,287 +903,236 @@ class GeminiApiClient {
     );
   }
 
-  /// Layout 專屬階梯式延遲對沖（最多 2 路併發；絕不用於 OCR / TTS）：
-  /// - Model A 於 hedgeDelay 內回 200 → 零雙發直接勝出
-  /// - Model A 於 hedgeDelay 內快錯 → 立即取消計時器並回報 aFailedFast，絕不空等
-  /// - Model B 搶先回 200 且 !aDone → 取消 A 並將 A 的 modelA:levelA 降級 5 分鐘
-  /// - Model A 搶先回 200 → 取消 B，絕不將後出發之 B 記入降級
-  static Future<_HedgeOutcome> _executeLayoutHedgePair({
+  /// Layout 專屬「滾動式最多 2 路滑動對沖」（絕不用於 OCR / TTS 與 1500ms 救援迴圈）：
+  /// - 任何時刻最多 2 路在途，僅在健康候選池內進行
+  /// - 任 1 路失敗離場立即檢查：若倖存 1 路已超過其 hedgeDelay 則當場遞補派發下一支健康模型
+  /// - 僅在「後出發勝者搶先 200」時將先出發且仍在途的落敗者（other.order < winner.order）降級 5 分鐘
+  /// - 先出發勝者贏得 200 時，絕不將後出發之備援記入降級
+  static Future<_RollingHedgeOutcome> _executeLayoutRollingHedge({
     required Dio dio,
     required String baseUrl,
     required String apiKey,
-    required String modelA,
-    required String modelB,
-    required Map<String, dynamic> baseDataA,
-    required Map<String, dynamic> baseDataB,
+    required List<String> candidateModels,
+    Map<String, dynamic>? data,
+    Map<String, dynamic> Function(String modelName)? dataBuilder,
     required Duration receiveTimeout,
     required CancelToken? parentCancelToken,
     String? preferredThinkingLevel,
     String? legacyFlashThinkingLevel,
     void Function(String)? onLog,
   }) async {
+    const int maxInFlight = 2;
     final String cancelPath = '$baseUrl/models';
     if (parentCancelToken?.isCancelled ?? false) {
       throw _buildUserCancelledException(cancelPath);
     }
+    if (candidateModels.isEmpty) {
+      return const _RollingHedgeOutcome();
+    }
 
-    final String initialLevelA = _resolveEffectiveThinkingLevel(
-      modelName: modelA,
-      isTts: false,
-      preferredThinkingLevel: preferredThinkingLevel,
-      legacyFlashThinkingLevel: legacyFlashThinkingLevel,
-    );
-    final String initialLevelB = _resolveEffectiveThinkingLevel(
-      modelName: modelB,
-      isTts: false,
-      preferredThinkingLevel: preferredThinkingLevel,
-      legacyFlashThinkingLevel: legacyFlashThinkingLevel,
-    );
-    final Duration hedgeDelay = debugHedgeDelay ??
-        (initialLevelA == 'MEDIUM'
-            ? const Duration(seconds: 9)
-            : const Duration(seconds: 6));
-
-    final tokenA = CancelToken();
-    final tokenB = CancelToken();
-    final stateA = _AttemptLevelState(initialLevelA);
-    final stateB = _AttemptLevelState(initialLevelB);
-
+    int nextIdx = 0;
+    int exhaustedOrBlockedCount = 0;
     bool finished = false;
     bool parentCancelled = false;
-    bool hedgeLostA = false;
-    bool hedgeLostB = false;
-    bool startedB = false;
-    bool aDone = false;
-    bool bDone = false;
-    _ModelAttemptResult? resultA;
-    _ModelAttemptResult? resultB;
+    final Map<int, _RollingInFlight> inFlight = {};
+    final completer = Completer<_RollingHedgeOutcome>();
+    Timer? nextHedgeTimer;
 
-    final completer = Completer<_HedgeOutcome>();
-    Timer? hedgeTimer;
-
-    void completeOnce(_HedgeOutcome outcome) {
+    void completeOnce(_RollingHedgeOutcome outcome) {
       if (!completer.isCompleted) {
         completer.complete(outcome);
+      }
+    }
+
+    Duration hedgeDelayFor(String effectiveLevel) {
+      return debugHedgeDelay ??
+          (effectiveLevel == 'MEDIUM'
+              ? const Duration(seconds: 9)
+              : const Duration(seconds: 6));
+    }
+
+    void cancelAllInFlight(String reason, {bool markHedgeLost = false}) {
+      for (final other in inFlight.values.toList()) {
+        if (markHedgeLost) {
+          other.hedgeLost = true;
+        }
+        if (!other.token.isCancelled) {
+          other.token.cancel(reason);
+        }
       }
     }
 
     parentCancelToken?.whenCancel.then((_) {
       if (finished) return;
       parentCancelled = true;
-      hedgeTimer?.cancel();
-      if (!tokenA.isCancelled) tokenA.cancel('USER_CANCELLED');
-      if (!tokenB.isCancelled) tokenB.cancel('USER_CANCELLED');
-      completeOnce(_HedgeOutcome(
+      nextHedgeTimer?.cancel();
+      cancelAllInFlight('USER_CANCELLED');
+      completeOnce(_RollingHedgeOutcome(
         userCancelError: _buildUserCancelledException(cancelPath),
       ));
     });
 
-    Future<void> runA() async {
+    late void Function() scheduleNextHedge;
+    late void Function() launchNext;
+
+    Future<void> runAttempt(_RollingInFlight entry) async {
       try {
+        final Map<String, dynamic> baseRequestData =
+            dataBuilder != null ? dataBuilder(entry.modelName) : data!;
         final attempt = await _tryModelWithThinkingFallback(
           dio: dio,
           baseUrl: baseUrl,
           apiKey: apiKey,
-          modelName: modelA,
+          modelName: entry.modelName,
           isTts: false,
-          baseRequestData: baseDataA,
+          baseRequestData: baseRequestData,
           maxRetries: 1,
           receiveTimeout: receiveTimeout,
-          requestCancelToken: tokenA,
+          requestCancelToken: entry.token,
           preferredThinkingLevel: preferredThinkingLevel,
           legacyFlashThinkingLevel: legacyFlashThinkingLevel,
-          isHedgeLost: () => hedgeLostA,
-          onEffectiveLevelChanged: (lvl) => stateA.effectiveLevel = lvl,
+          isHedgeLost: () => entry.hedgeLost,
+          onEffectiveLevelChanged: (lvl) => entry.effectiveLevel = lvl,
           onLog: onLog,
         );
+
+        inFlight.remove(entry.order);
+
         if (parentCancelled) {
-          completeOnce(_HedgeOutcome(
+          completeOnce(_RollingHedgeOutcome(
             userCancelError: _buildUserCancelledException(cancelPath),
           ));
           return;
         }
+
         if (attempt.response != null) {
           if (!completer.isCompleted) {
-            hedgeTimer?.cancel();
-            if (startedB && !tokenB.isCancelled) {
-              hedgeLostB = true;
-              tokenB.cancel('HEDGED_LOST');
+            nextHedgeTimer?.cancel();
+            for (final other in inFlight.values.toList()) {
+              other.hedgeLost = true;
+              if (!other.token.isCancelled) {
+                other.token.cancel('HEDGED_LOST');
+              }
+              if (other.order < entry.order) {
+                _penalizeModel(other.modelName, other.effectiveLevel);
+                onLog?.call(
+                  '⚡ [LAYOUT 對沖] [${entry.modelName}] 搶先完成，已取消 [${other.modelName}] 並降級 [${_penaltyKey(other.modelName, other.effectiveLevel)}] 5 分鐘。',
+                );
+              }
             }
-            completeOnce(_HedgeOutcome(winner: attempt.response));
-          }
-          return;
-        }
-        aDone = true;
-        resultA = attempt;
-        if (!startedB) {
-          hedgeTimer?.cancel();
-          completeOnce(_HedgeOutcome(aFailedFast: true, resultA: resultA));
-        } else if (bDone) {
-          completeOnce(_HedgeOutcome(
-            bothFailed: true,
-            resultA: resultA,
-            resultB: resultB,
-          ));
-        }
-      } catch (e) {
-        if (_isCancelException(e) && hedgeLostA) {
-          aDone = true;
-          resultA = (
-            response: null,
-            exhaustedOrBlocked: false,
-            effectiveLevel: stateA.effectiveLevel,
-            hedgeLost: true,
-          );
-          if (startedB && bDone) {
-            completeOnce(_HedgeOutcome(
-              bothFailed: true,
-              resultA: resultA,
-              resultB: resultB,
+            completeOnce(_RollingHedgeOutcome(
+              winner: attempt.response,
+              exhaustedOrBlockedCount: exhaustedOrBlockedCount,
             ));
           }
           return;
         }
-        if (_isCancelException(e)) {
-          parentCancelled = true;
-          hedgeTimer?.cancel();
-          if (startedB && !tokenB.isCancelled) {
-            tokenB.cancel('USER_CANCELLED');
-          }
-          completeOnce(_HedgeOutcome(
-            userCancelError: _buildUserCancelledException(cancelPath),
-          ));
-          return;
-        }
-        aDone = true;
-        resultA = (
-          response: null,
-          exhaustedOrBlocked: false,
-          effectiveLevel: stateA.effectiveLevel,
-          hedgeLost: false,
-        );
-        if (!startedB) {
-          hedgeTimer?.cancel();
-          completeOnce(_HedgeOutcome(aFailedFast: true, resultA: resultA));
-        } else if (bDone) {
-          completeOnce(_HedgeOutcome(
-            bothFailed: true,
-            resultA: resultA,
-            resultB: resultB,
-          ));
-        }
-      }
-    }
 
-    Future<void> runB() async {
-      try {
-        final attempt = await _tryModelWithThinkingFallback(
-          dio: dio,
-          baseUrl: baseUrl,
-          apiKey: apiKey,
-          modelName: modelB,
-          isTts: false,
-          baseRequestData: baseDataB,
-          maxRetries: 1,
-          receiveTimeout: receiveTimeout,
-          requestCancelToken: tokenB,
-          preferredThinkingLevel: preferredThinkingLevel,
-          legacyFlashThinkingLevel: legacyFlashThinkingLevel,
-          isHedgeLost: () => hedgeLostB,
-          onEffectiveLevelChanged: (lvl) => stateB.effectiveLevel = lvl,
-          onLog: onLog,
-        );
-        if (parentCancelled) {
-          completeOnce(_HedgeOutcome(
-            userCancelError: _buildUserCancelledException(cancelPath),
-          ));
-          return;
+        if (attempt.exhaustedOrBlocked) {
+          exhaustedOrBlockedCount++;
         }
-        if (attempt.response != null) {
-          if (!completer.isCompleted) {
-            if (!aDone) {
-              hedgeLostA = true;
-              if (!tokenA.isCancelled) tokenA.cancel('HEDGED_LOST');
-              _penalizeModel(modelA, stateA.effectiveLevel);
-              onLog?.call(
-                '⚡ [LAYOUT 對沖] [$modelB] 搶先完成，已取消 [$modelA] 並降級 [${_penaltyKey(modelA, stateA.effectiveLevel)}] 5 分鐘。',
-              );
-            }
-            completeOnce(_HedgeOutcome(winner: attempt.response));
-          }
-          return;
-        }
-        bDone = true;
-        resultB = attempt;
-        if (aDone) {
-          completeOnce(_HedgeOutcome(
-            bothFailed: true,
-            resultA: resultA,
-            resultB: resultB,
-          ));
+        if (!attempt.hedgeLost) {
+          scheduleNextHedge();
         }
       } catch (e) {
-        if (_isCancelException(e) && hedgeLostB) {
-          bDone = true;
-          resultB = (
-            response: null,
-            exhaustedOrBlocked: false,
-            effectiveLevel: stateB.effectiveLevel,
-            hedgeLost: true,
-          );
-          if (aDone) {
-            completeOnce(_HedgeOutcome(
-              bothFailed: true,
-              resultA: resultA,
-              resultB: resultB,
-            ));
-          }
+        inFlight.remove(entry.order);
+        if (_isCancelException(e) && entry.hedgeLost) {
           return;
         }
         if (_isCancelException(e)) {
           parentCancelled = true;
-          if (!tokenA.isCancelled) tokenA.cancel('USER_CANCELLED');
-          completeOnce(_HedgeOutcome(
+          nextHedgeTimer?.cancel();
+          cancelAllInFlight('USER_CANCELLED');
+          completeOnce(_RollingHedgeOutcome(
             userCancelError: _buildUserCancelledException(cancelPath),
           ));
           return;
         }
-        bDone = true;
-        resultB = (
-          response: null,
-          exhaustedOrBlocked: false,
-          effectiveLevel: stateB.effectiveLevel,
-          hedgeLost: false,
-        );
-        if (aDone) {
-          completeOnce(_HedgeOutcome(
-            bothFailed: true,
-            resultA: resultA,
-            resultB: resultB,
-          ));
-        }
+        scheduleNextHedge();
       }
     }
 
-    unawaited(runA());
-    hedgeTimer = Timer(hedgeDelay, () {
+    launchNext = () {
       if (finished ||
           completer.isCompleted ||
-          aDone ||
           parentCancelled ||
-          (parentCancelToken?.isCancelled ?? false)) {
+          inFlight.length >= maxInFlight ||
+          nextIdx >= candidateModels.length) {
         return;
       }
-      startedB = true;
-      onLog?.call(
-        '⚡ [LAYOUT 對沖] [$modelA:${stateA.effectiveLevel}] 超過 ${hedgeDelay.inMilliseconds}ms 未回應，同步啟動備援 [$modelB]...',
+      final int order = nextIdx++;
+      final String modelName = candidateModels[order];
+      final String initialLevel = _resolveEffectiveThinkingLevel(
+        modelName: modelName,
+        isTts: false,
+        preferredThinkingLevel: preferredThinkingLevel,
+        legacyFlashThinkingLevel: legacyFlashThinkingLevel,
       );
-      unawaited(runB());
-    });
+      final entry = _RollingInFlight(
+        order: order,
+        modelName: modelName,
+        effectiveLevel: initialLevel,
+        token: CancelToken(),
+        launchedAt: DateTime.now(),
+      );
+      if (inFlight.isNotEmpty) {
+        final solo = inFlight.values.first;
+        onLog?.call(
+          '⚡ [LAYOUT 對沖] [${solo.modelName}:${solo.effectiveLevel}] 已逾對沖門檻，遞補啟動 [$modelName]...',
+        );
+      } else if (order > 0) {
+        onLog?.call('🔄 嘗試使用備援模型 $modelName...');
+      }
+      inFlight[order] = entry;
+      unawaited(runAttempt(entry));
+      scheduleNextHedge();
+    };
 
+    scheduleNextHedge = () {
+      nextHedgeTimer?.cancel();
+      nextHedgeTimer = null;
+      if (finished || completer.isCompleted || parentCancelled) return;
+      if (parentCancelToken?.isCancelled ?? false) {
+        parentCancelled = true;
+        cancelAllInFlight('USER_CANCELLED');
+        completeOnce(_RollingHedgeOutcome(
+          userCancelError: _buildUserCancelledException(cancelPath),
+        ));
+        return;
+      }
+      if (inFlight.isEmpty && nextIdx >= candidateModels.length) {
+        completeOnce(_RollingHedgeOutcome(
+          exhaustedOrBlockedCount: exhaustedOrBlockedCount,
+        ));
+        return;
+      }
+      if (inFlight.length >= maxInFlight || nextIdx >= candidateModels.length) {
+        return;
+      }
+      if (inFlight.isEmpty) {
+        launchNext();
+        return;
+      }
+      final solo = inFlight.values.first;
+      final Duration requiredDelay = hedgeDelayFor(solo.effectiveLevel);
+      final Duration elapsed = DateTime.now().difference(solo.launchedAt);
+      final Duration remaining = requiredDelay - elapsed;
+      if (remaining <= Duration.zero) {
+        launchNext();
+      } else {
+        nextHedgeTimer = Timer(remaining, () {
+          if (finished || completer.isCompleted || parentCancelled) return;
+          if (inFlight.length < maxInFlight && nextIdx < candidateModels.length) {
+            launchNext();
+          }
+        });
+      }
+    };
+
+    launchNext();
     final outcome = await completer.future;
     finished = true;
-    hedgeTimer.cancel();
+    nextHedgeTimer?.cancel();
     return outcome;
   }
 
@@ -1154,14 +1156,16 @@ class GeminiApiClient {
         ? debugKeysProvider!()
         : StorageService.getValidApiKeys());
     if (keys.isEmpty) throw Exception('API_KEYS_EMPTY');
+    _activeKeysForRedaction = keys;
+    final safeLog = _wrapRedactedLog(onLog, extraKeys: keys);
 
     final baseUrl = getBaseUrl();
     final CancelToken? requestCancelToken = cancelToken;
     // 視覺模型預設 20 秒超時（MEDIUM 單次請求內自動放寬至 25 秒），TTS 語音合成保留 120 秒
     final receiveTimeout = isTts ? const Duration(seconds: 120) : const Duration(seconds: 20);
     final dio = debugDioFactory != null
-        ? debugDioFactory!(onLog: onLog, receiveTimeout: receiveTimeout)
-        : createDio(onLog: onLog, receiveTimeout: receiveTimeout);
+        ? debugDioFactory!(onLog: safeLog, receiveTimeout: receiveTimeout)
+        : createDio(onLog: safeLog, receiveTimeout: receiveTimeout);
 
     // 依軌道讀取獨立游標並正規化至 0..keys.length-1
     final int rawStartIndex = _getKeyIndex(track);
@@ -1181,109 +1185,129 @@ class GeminiApiClient {
     for (int offset = 0; offset < keys.length; offset++) {
       final int currentKeyIndex = (startKeyIndex + offset) % keys.length;
       final apiKey = keys[currentKeyIndex];
-      onLog?.call('🔄 [$trackLabel 系統] 正在使用 API Key ${currentKeyIndex + 1} / ${keys.length}');
+      safeLog?.call('🔄 [$trackLabel 系統] 正在使用 API Key ${currentKeyIndex + 1} / ${keys.length}');
 
-      final List<String> availableModels = [];
+      final List<String> healthyModels = [];
+      final List<String> penalizedModels = [];
       for (final modelName in orderedModels) {
         if (RpdCacheService.isModelCoolingDown(apiKey, modelName)) {
-          onLog?.call('⏭️ [$modelName] RPD 冷卻中 (3h)，跳過');
+          safeLog?.call('⏭️ [$modelName] RPD 冷卻中 (3h)，跳過');
           continue;
         }
         if (RpdCacheService.isModelBlocked(apiKey, modelName)) {
-          onLog?.call('⏭️ [$modelName] 暫不開放或無效 (30天冷卻中)，跳過');
+          safeLog?.call('⏭️ [$modelName] 暫不開放或無效 (30天冷卻中)，跳過');
           continue;
         }
-        availableModels.add(modelName);
+        final effectiveLevel = _resolveEffectiveThinkingLevel(
+          modelName: modelName,
+          isTts: isTts,
+          preferredThinkingLevel: preferredThinkingLevel,
+          legacyFlashThinkingLevel: legacyFlashThinkingLevel,
+        );
+        if (_isModelPenalized(modelName, effectiveLevel)) {
+          penalizedModels.add(modelName);
+        } else {
+          healthyModels.add(modelName);
+        }
       }
 
-      int exhaustedOrBlockedOnThisKey = 0; // 追蹤此 Key 回傳 RPD / RPD=0 / 404 的模型數量
-      final int availableModelCount = availableModels.length;
+      int exhaustedOrBlockedOnThisKey = 0; // Stage 1 + Stage 2 合計 RPD / RPD=0 / 404 模型數
+      final int availableModelCount = healthyModels.length + penalizedModels.length;
 
-      int i = 0;
-      while (i < availableModels.length) {
-        if (requestCancelToken?.isCancelled ?? false) {
-          throw _buildUserCancelledException('$baseUrl/models');
-        }
-        final String modelName = availableModels[i];
-        final bool canHedge =
-            track == QuotaTrack.layout && i + 1 < availableModels.length;
-
-        if (canHedge) {
-          final String modelB = availableModels[i + 1];
-          final Map<String, dynamic> baseDataA =
-              dataBuilder != null ? dataBuilder(modelName) : data!;
-          final Map<String, dynamic> baseDataB =
-              dataBuilder != null ? dataBuilder(modelB) : data!;
-          final outcome = await _executeLayoutHedgePair(
+      if (track == QuotaTrack.layout) {
+        // Stage 1：僅在健康候選池內執行滾動式 2 路滑動對沖（剩 1 支健康模型時單路執行，絕不喚醒病號對沖）
+        if (healthyModels.isNotEmpty) {
+          final outcome = await _executeLayoutRollingHedge(
             dio: dio,
             baseUrl: baseUrl,
             apiKey: apiKey,
-            modelA: modelName,
-            modelB: modelB,
-            baseDataA: baseDataA,
-            baseDataB: baseDataB,
+            candidateModels: healthyModels,
+            data: data,
+            dataBuilder: dataBuilder,
             receiveTimeout: receiveTimeout,
             parentCancelToken: requestCancelToken,
             preferredThinkingLevel: preferredThinkingLevel,
             legacyFlashThinkingLevel: legacyFlashThinkingLevel,
-            onLog: onLog,
+            onLog: safeLog,
           );
           if (outcome.userCancelError != null) {
             throw outcome.userCancelError!;
           }
+          exhaustedOrBlockedOnThisKey += outcome.exhaustedOrBlockedCount;
           if (outcome.winner != null) {
             return outcome.winner!;
           }
-          if (outcome.aFailedFast) {
-            if (outcome.resultA?.exhaustedOrBlocked == true) {
-              exhaustedOrBlockedOnThisKey++;
-            }
-            onLog?.call('🔄 嘗試使用備援模型 $modelB...');
-            i += 1;
-            continue;
+        }
+
+        // Stage 2：健康池全敗後，才循序兜底嘗試 5 分鐘降級名單內模型（不對沖）
+        for (int p = 0; p < penalizedModels.length; p++) {
+          if (requestCancelToken?.isCancelled ?? false) {
+            throw _buildUserCancelledException('$baseUrl/models');
           }
-          if (outcome.resultA?.exhaustedOrBlocked == true) {
+          final modelName = penalizedModels[p];
+          if (p > 0 || healthyModels.isNotEmpty) {
+            safeLog?.call('🔄 嘗試使用降級兜底模型 $modelName...');
+          }
+          final Map<String, dynamic> baseRequestData =
+              dataBuilder != null ? dataBuilder(modelName) : data!;
+          final attempt = await _tryModelWithThinkingFallback(
+            dio: dio,
+            baseUrl: baseUrl,
+            apiKey: apiKey,
+            modelName: modelName,
+            isTts: false,
+            baseRequestData: baseRequestData,
+            maxRetries: maxRetriesOverride ?? 1,
+            receiveTimeout: receiveTimeout,
+            requestCancelToken: requestCancelToken,
+            preferredThinkingLevel: preferredThinkingLevel,
+            legacyFlashThinkingLevel: legacyFlashThinkingLevel,
+            onLog: safeLog,
+          );
+          if (attempt.response != null) {
+            return attempt.response!;
+          }
+          if (attempt.exhaustedOrBlocked) {
             exhaustedOrBlockedOnThisKey++;
           }
-          if (outcome.resultB?.exhaustedOrBlocked == true) {
+        }
+      } else {
+        // OCR 與 TTS 維持循序執行（絕不觸發對沖）
+        final sequentialModels = [...healthyModels, ...penalizedModels];
+        for (int i = 0; i < sequentialModels.length; i++) {
+          if (requestCancelToken?.isCancelled ?? false) {
+            throw _buildUserCancelledException('$baseUrl/models');
+          }
+          final modelName = sequentialModels[i];
+          final Map<String, dynamic> baseRequestData =
+              dataBuilder != null ? dataBuilder(modelName) : data!;
+          final int maxRetries = maxRetriesOverride ?? (isTts ? 5 : 1);
+
+          final attempt = await _tryModelWithThinkingFallback(
+            dio: dio,
+            baseUrl: baseUrl,
+            apiKey: apiKey,
+            modelName: modelName,
+            isTts: isTts,
+            baseRequestData: baseRequestData,
+            maxRetries: maxRetries,
+            receiveTimeout: receiveTimeout,
+            requestCancelToken: requestCancelToken,
+            preferredThinkingLevel: preferredThinkingLevel,
+            legacyFlashThinkingLevel: legacyFlashThinkingLevel,
+            onLog: safeLog,
+          );
+
+          if (attempt.response != null) {
+            return attempt.response!;
+          }
+          if (attempt.exhaustedOrBlocked) {
             exhaustedOrBlockedOnThisKey++;
           }
-          i += 2;
-          if (i < availableModels.length) {
-            onLog?.call('🔄 嘗試使用備援模型 ${availableModels[i]}...');
+
+          if (i + 1 < sequentialModels.length) {
+            safeLog?.call('🔄 嘗試使用備援模型 ${sequentialModels[i + 1]}...');
           }
-          continue;
-        }
-
-        final Map<String, dynamic> baseRequestData =
-            dataBuilder != null ? dataBuilder(modelName) : data!;
-        final int maxRetries = maxRetriesOverride ?? (isTts ? 5 : 1);
-
-        final attempt = await _tryModelWithThinkingFallback(
-          dio: dio,
-          baseUrl: baseUrl,
-          apiKey: apiKey,
-          modelName: modelName,
-          isTts: isTts,
-          baseRequestData: baseRequestData,
-          maxRetries: maxRetries,
-          receiveTimeout: receiveTimeout,
-          requestCancelToken: requestCancelToken,
-          preferredThinkingLevel: preferredThinkingLevel,
-          legacyFlashThinkingLevel: legacyFlashThinkingLevel,
-          onLog: onLog,
-        );
-
-        if (attempt.response != null) {
-          return attempt.response!;
-        }
-        if (attempt.exhaustedOrBlocked) {
-          exhaustedOrBlockedOnThisKey++;
-        }
-
-        i += 1;
-        if (i < availableModels.length) {
-          onLog?.call('🔄 嘗試使用備援模型 ${availableModels[i]}...');
         }
       }
 
@@ -1292,7 +1316,7 @@ class GeminiApiClient {
       final bool keyTrulyExhausted =
           availableModelCount == 0 || exhaustedOrBlockedOnThisKey >= availableModelCount;
       if (keyTrulyExhausted) {
-        onLog?.call('⚠️ [$trackLabel 系統] API Key ${currentKeyIndex + 1} 可用模型額度耗盡，切換下一個 Key。');
+        safeLog?.call('⚠️ [$trackLabel 系統] API Key ${currentKeyIndex + 1} 可用模型額度耗盡，切換下一個 Key。');
         final int nextKeyIndex = (currentKeyIndex + 1) % keys.length;
 
         // 單執行緒條件更新（CAS）：僅當全域游標仍等於本次 Key 時才推進，防止平行請求倒退覆寫
@@ -1301,13 +1325,13 @@ class GeminiApiClient {
         }
 
         if (offset < keys.length - 1) {
-          onLog?.call('🔄 [$trackLabel 游標] 切換至 API Key ${nextKeyIndex + 1}');
+          safeLog?.call('🔄 [$trackLabel 游標] 切換至 API Key ${nextKeyIndex + 1}');
         }
       } else if (exhaustedOrBlockedOnThisKey > 0) {
         // 混合情境（部分模型 RPD/RPD=0/404 ＋ 部分模型暫時性 503/RPM/逾時/斷網）：
         // 不推進全域游標，繼續嘗試下一把 Key 救援當次請求
         hadTransientFailure = true;
-        onLog?.call('⚠️ [$trackLabel 系統] API Key ${currentKeyIndex + 1} 部分模型額滿且部分暫時不可用，不推進游標，嘗試下一把 Key 救援。');
+        safeLog?.call('⚠️ [$trackLabel 系統] API Key ${currentKeyIndex + 1} 部分模型額滿且部分暫時不可用，不推進游標，嘗試下一把 Key 救援。');
       } else {
         // 所有模型皆為純暫時性失敗：視覺任務先退避 1500ms 對原始清單前 2 個可用模型循序救援 1 次
         if (!isTts) {
@@ -1320,7 +1344,7 @@ class GeminiApiClient {
 
           if (rescueCandidates.isNotEmpty) {
             final delay = debugTransientRescueDelay;
-            onLog?.call('⏳ [$trackLabel 系統] 暫時性錯誤，${delay.inMilliseconds}ms 後對前 ${rescueCandidates.length} 個可用模型進行單次救援...');
+            safeLog?.call('⏳ [$trackLabel 系統] 暫時性錯誤，${delay.inMilliseconds}ms 後對前 ${rescueCandidates.length} 個可用模型進行單次救援...');
             if (delay > Duration.zero) {
               await Future.delayed(delay);
             }
@@ -1343,7 +1367,7 @@ class GeminiApiClient {
                 requestCancelToken: requestCancelToken,
                 preferredThinkingLevel: preferredThinkingLevel,
                 legacyFlashThinkingLevel: legacyFlashThinkingLevel,
-                onLog: onLog,
+                onLog: safeLog,
               );
               if (attempt.response != null) {
                 return attempt.response!;
@@ -1353,7 +1377,7 @@ class GeminiApiClient {
         }
 
         // 不推進 Key，直接 fail-fast 避免全球 503 時狂打 5 把 Key
-        onLog?.call('❌ [$trackLabel 系統] API Key ${currentKeyIndex + 1} 所有模型暫時不可用 (RPM/503/逾時)。');
+        safeLog?.call('❌ [$trackLabel 系統] API Key ${currentKeyIndex + 1} 所有模型暫時不可用 (RPM/503/逾時)。');
         throw Exception('ALL_MODELS_TEMPORARILY_UNAVAILABLE');
       }
     }

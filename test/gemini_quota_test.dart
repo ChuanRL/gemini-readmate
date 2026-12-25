@@ -953,5 +953,214 @@ void main() {
       );
       expect(called, ['tts-a']);
     });
+
+    test('Batch 7E rolling 2-in-flight hedge immediately backfills Model C when Model A returns 503 after Model B passed hedgeDelay', () async {
+      GeminiApiClient.debugHedgeDelay = const Duration(milliseconds: 40);
+      final events = <String>[];
+      final sw = Stopwatch()..start();
+
+      installAsyncStub((apiKey, modelName, options, cancelFuture) {
+        events.add('$modelName@${sw.elapsedMilliseconds}');
+        if (modelName == '4-hydrogen') {
+          // 模擬 4-hydrogen 在 Model B 已超過 hedgeDelay（t=100ms, B 已在途 60ms >= 40ms）後才回 503
+          return waitOrCancel(
+            const Duration(milliseconds: 100),
+            cancelFuture,
+            options,
+            (statusCode: 503, body: _serviceUnavailableBody()),
+            () {},
+          );
+        }
+        if (modelName == '3.8-flash') {
+          // 模擬 3.8-flash 卡死長達 5 秒，絕不可死等逾時
+          return waitOrCancel(
+            const Duration(seconds: 5),
+            cancelFuture,
+            options,
+            (statusCode: 200, body: _okBody()),
+            () {},
+          );
+        }
+        // 3.6-flash 遞補後迅速成功
+        return waitOrCancel(
+          const Duration(milliseconds: 15),
+          cancelFuture,
+          options,
+          (statusCode: 200, body: _okBody()),
+          () {},
+        );
+      });
+
+      final resp = await GeminiApiClient.executeVisionTask(
+        track: QuotaTrack.layout,
+        topModels: ['4-hydrogen', '3.8-flash', '3.6-flash'],
+        data: {'contents': []},
+      );
+      sw.stop();
+
+      expect(resp.statusCode, 200);
+      expect(events.map((e) => e.split('@').first).toList(), [
+        '4-hydrogen',
+        '3.8-flash',
+        '3.6-flash',
+      ]);
+      // 必須遠小於 3.8-flash 的 5 秒卡頓（驗證立即遞補不死等）
+      expect(sw.elapsedMilliseconds, lessThan(1000));
+      expect(GeminiApiClient.debugIsModelPenalized('4-hydrogen'), isTrue);
+      expect(GeminiApiClient.debugIsModelPenalized('3.8-flash'), isTrue);
+      expect(GeminiApiClient.debugIsModelPenalized('3.6-flash'), isFalse);
+    });
+
+    test('Batch 7E never wakes penalized sick model for hedging and falls back sequentially only after healthy pool fails', () async {
+      GeminiApiClient.debugHedgeDelay = const Duration(milliseconds: 25);
+
+      // 先讓 gemini-helium:LOW 進入 5 分鐘降級
+      installAsyncStub((apiKey, modelName, options, cancelFuture) async {
+        if (modelName == 'gemini-helium') {
+          return (statusCode: 503, body: _serviceUnavailableBody());
+        }
+        return (statusCode: 200, body: _okBody());
+      });
+      await GeminiApiClient.executeVisionTask(
+        track: QuotaTrack.layout,
+        topModels: ['gemini-helium', 'gemini-3-flash-preview'],
+        preferredThinkingLevel: 'LOW',
+        data: {'contents': []},
+      );
+      expect(GeminiApiClient.debugIsModelPenalized('gemini-helium', thinkingLevel: 'LOW'), isTrue);
+
+      // Phase 2（MEDIUM）健康池僅剩 gemini-3-flash-preview，即使耗時 > hedgeDelay 亦絕不喚醒病號 gemini-helium:LOW
+      final called = <String>[];
+      installAsyncStub((apiKey, modelName, options, cancelFuture) {
+        called.add(modelName);
+        return waitOrCancel(
+          Duration(milliseconds: modelName == 'gemini-3-flash-preview' ? 75 : 5),
+          cancelFuture,
+          options,
+          (statusCode: 200, body: _okBody()),
+          () {},
+        );
+      });
+      final okResp = await GeminiApiClient.executeVisionTask(
+        track: QuotaTrack.layout,
+        topModels: ['gemini-3-flash-preview', 'gemini-helium'],
+        preferredThinkingLevel: 'LOW',
+        legacyFlashThinkingLevel: 'MEDIUM',
+        data: {'contents': []},
+      );
+      expect(okResp.statusCode, 200);
+      expect(called, ['gemini-3-flash-preview']);
+
+      // 若健康池 RPD 失敗，Stage 2 才循序兜底病號；若兩者皆 RPD，仍正確觸發 QUOTA_EXCEEDED
+      called.clear();
+      installAsyncStub((apiKey, modelName, options, cancelFuture) async {
+        called.add(modelName);
+        return (statusCode: 429, body: _rpdBody());
+      }, keys: const ['solo-key']);
+      await expectLater(
+        GeminiApiClient.executeVisionTask(
+          track: QuotaTrack.layout,
+          topModels: ['gemini-3-flash-preview', 'gemini-helium'],
+          preferredThinkingLevel: 'LOW',
+          legacyFlashThinkingLevel: 'MEDIUM',
+          data: {'contents': []},
+        ),
+        throwsA(predicate((e) => e.toString().contains('QUOTA_EXCEEDED'))),
+      );
+      expect(called, ['gemini-3-flash-preview', 'gemini-helium']);
+      expect(RpdCacheService.isModelCoolingDown('solo-key', 'gemini-3-flash-preview'), isTrue);
+      expect(RpdCacheService.isModelCoolingDown('solo-key', 'gemini-helium'), isTrue);
+    });
+
+    test('Batch 7E suppresses red [API_ERROR] log when hedged loser is cancelled', () async {
+      GeminiApiClient.debugHedgeDelay = const Duration(milliseconds: 25);
+      final logs = <String>[];
+      GeminiApiClient.debugKeysProvider = () async => const ['key-1'];
+      GeminiApiClient.debugDioFactory = ({void Function(String)? onLog, Duration receiveTimeout = const Duration(seconds: 120)}) {
+        final dio = GeminiApiClient.createDio(onLog: onLog, receiveTimeout: receiveTimeout);
+        dio.httpClientAdapter = _FakeAsyncHttpClientAdapter((apiKey, modelName, options, cancelFuture) {
+          if (modelName == 'model-a') {
+            return waitOrCancel(
+              const Duration(seconds: 5),
+              cancelFuture,
+              options,
+              (statusCode: 200, body: _okBody()),
+              () {},
+            );
+          }
+          return waitOrCancel(
+            const Duration(milliseconds: 10),
+            cancelFuture,
+            options,
+            (statusCode: 200, body: _okBody()),
+            () {},
+          );
+        });
+        return dio;
+      };
+
+      final resp = await GeminiApiClient.executeVisionTask(
+        track: QuotaTrack.layout,
+        topModels: ['model-a', 'model-b'],
+        data: {'contents': []},
+        onLog: logs.add,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 25));
+
+      expect(resp.statusCode, 200);
+      expect(logs.any((l) => l.contains('[API_ERROR]')), isFalse);
+      expect(logs.any((l) => l.contains('搶先完成')), isTrue);
+    });
+
+    test('Batch 7E redacts API keys in onLog output and error messages', () async {
+      const fakeGoogleKey = 'AIzaSyFakeSecretKey1234567890';
+      const fakeAqKey = 'AQ.Ab8RN6FakeToken1234567890';
+      const customKey = 'my-custom-secret-key-xyz';
+
+      final redacted = GeminiApiClient.redactSensitiveText(
+        'err=$fakeGoogleKey token=$fakeAqKey raw=$customKey short=key-1',
+        knownKeys: const [customKey, 'key-1'],
+      );
+      expect(redacted, isNot(contains(fakeGoogleKey)));
+      expect(redacted, isNot(contains(fakeAqKey)));
+      expect(redacted, isNot(contains(customKey)));
+      expect(redacted, contains('short=key-1'));
+      expect(redacted, contains('[REDACTED_KEY]'));
+
+      final logs = <String>[];
+      GeminiApiClient.debugKeysProvider = () async => const [fakeGoogleKey];
+      GeminiApiClient.debugDioFactory = ({void Function(String)? onLog, Duration receiveTimeout = const Duration(seconds: 120)}) {
+        final dio = GeminiApiClient.createDio(onLog: onLog, receiveTimeout: receiveTimeout);
+        dio.httpClientAdapter = _FakeAsyncHttpClientAdapter((apiKey, modelName, options, cancelFuture) async {
+          throw DioException(
+            requestOptions: options,
+            type: DioExceptionType.badResponse,
+            response: Response(
+              requestOptions: options,
+              statusCode: 400,
+              data: {'error': {'message': 'echo $fakeGoogleKey'}},
+            ),
+            message: 'proxy reflected key $fakeGoogleKey and $fakeAqKey',
+          );
+        });
+        return dio;
+      };
+
+      await expectLater(
+        GeminiApiClient.executeVisionTask(
+          track: QuotaTrack.ocr,
+          topModels: ['model-x'],
+          data: {'contents': []},
+          onLog: logs.add,
+        ),
+        throwsA(isA<Exception>()),
+      );
+      expect(logs, isNotEmpty);
+      for (final line in logs) {
+        expect(line, isNot(contains(fakeGoogleKey)));
+        expect(line, isNot(contains(fakeAqKey)));
+      }
+      expect(logs.any((l) => l.contains('[REDACTED_KEY]')), isTrue);
+    });
   });
 }
