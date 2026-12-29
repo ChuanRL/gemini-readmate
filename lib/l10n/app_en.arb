@@ -39,5 +39,16 @@
   "settings_quota_exceeded": "Quota limit reached. Please replace or add an API key and try again.",
   "@settings_quota_exceeded": {
     "description": "當所有的 API Key 額度都用完時，顯示給使用者的嚴重錯誤警告。"
-  }
+  },
+  "share_loading": "Reading shared content...",
+  "share_truncated_hint": "This content is quite long, so only the first 12,000 characters were loaded for comfortable listening.",
+  "share_err_legacy_doc": "Legacy .doc files are not supported yet. Please save the file as .docx and share it again.",
+  "share_err_scanned_pdf": "This PDF appears to be scanned images without selectable text. Please photograph the pages with the camera instead.",
+  "share_err_pdf_corrupt": "Unable to open this PDF. It may be password-protected or damaged.",
+  "share_err_invalid_docx": "Unable to read this Word (.docx) file. Please make sure it is a valid .docx document.",
+  "share_err_invalid_url": "This link cannot be opened. Only public http/https web pages are supported.",
+  "share_err_http_failed": "Could not fetch this web page. Please check the link or try copying the text directly.",
+  "share_err_timeout": "Loading timed out. Please check your internet connection and try again.",
+  "share_err_too_large": "This shared file or web page is too large (limit: 25 MB for files, 5 MB for web pages).",
+  "share_err_empty": "No readable text was found in the shared content."
 }

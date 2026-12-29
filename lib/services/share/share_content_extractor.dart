@@ -106,6 +106,7 @@ class ShareContentExtractor {
   static const int defaultMaxHtmlBytes = 5 * 1024 * 1024;
   static const int defaultMaxDocumentXmlBytes = 20 * 1024 * 1024;
   static const int defaultMaxRedirects = 5;
+  static const int maxUrlTitleRemainderChars = 120;
 
   final Dio _dio;
   final PdfTextExtractor? _pdfExtractor;
@@ -201,6 +202,13 @@ class ShareContentExtractor {
   );
   static final RegExp _wsCollapsePattern = RegExp(r'[\s\u00A0]+');
   static final RegExp _multiBlankLinePattern = RegExp(r'\n{3,}');
+  static final RegExp _sharedUrlPattern = RegExp(
+    r'https?://\S+',
+    caseSensitive: false,
+  );
+  static const Set<String> _trailingUrlPuncts = <String>{
+    ')', '>', '」', '』', '。', ',', ';', '!', '?', '，', '；', '！', '？', '）', ']', '"', "'",
+  };
 
   /// 依副檔名／MIME／魔數分派解析本機分享檔案。
   Future<ShareExtractResult> extractFromFile(
@@ -278,6 +286,77 @@ class ShareContentExtractor {
       originalCharCount: normalized.length,
       pageCount: output.pageCount,
     );
+  }
+
+  /// 智慧解析來自 Android 分享的文字（辨識「標題＋單一網址」vs 長文／多連結純文字）。
+  ///
+  /// - 恰有 1 個合法 `http` / `https` 網址，且移除該網址後剩餘非空白文字 `<= 120` 字
+  ///   → 視為網頁分享呼叫 [extractFromUrl]（網頁本身無標題時以 [subjectTitle] 或剩餘文字兜底）。
+  /// - 若無網址、多個網址或剩餘文字 `> 120` 字 → 保留全文走 [extractFromPlainText]。
+  Future<ShareExtractResult> extractFromSharedText(
+    String sharedText, {
+    String? subjectTitle,
+    int? maxChars,
+  }) async {
+    final limit = maxChars ?? defaultMaxChars;
+    final trimmed = sharedText.trim();
+    if (trimmed.isEmpty) {
+      throw const ShareExtractException(ShareExtractErrorCode.emptyContent);
+    }
+
+    final urlMatches = _sharedUrlPattern.allMatches(trimmed).toList();
+    if (urlMatches.length == 1) {
+      final rawMatch = urlMatches.first.group(0)!;
+      final cleanedUrl = _stripTrailingUrlPunct(rawMatch);
+      final parsed = Uri.tryParse(cleanedUrl);
+      if (parsed != null &&
+          (parsed.scheme == 'http' || parsed.scheme == 'https') &&
+          parsed.host.isNotEmpty) {
+        final matchStart = urlMatches.first.start;
+        final matchEnd = matchStart + cleanedUrl.length;
+        final remainder = _cleanInlineText(
+          '${trimmed.substring(0, matchStart)} ${trimmed.substring(matchEnd)}',
+        );
+        if (remainder.length <= maxUrlTitleRemainderChars) {
+          final webResult = await extractFromUrl(cleanedUrl, maxChars: limit);
+          final fallbackTitle = _firstNonEmpty(<String?>[
+            webResult.title,
+            subjectTitle,
+            remainder,
+          ]);
+          return ShareExtractResult(
+            text: webResult.text,
+            title: fallbackTitle,
+            sourceType: webResult.sourceType,
+            wasTruncated: webResult.wasTruncated,
+            originalCharCount: webResult.originalCharCount,
+            pageCount: webResult.pageCount,
+          );
+        }
+      }
+    }
+
+    final plainResult = extractFromPlainText(
+      trimmed,
+      maxChars: limit,
+      sourceType: ShareSourceType.plainText,
+    );
+    return ShareExtractResult(
+      text: plainResult.text,
+      title: _firstNonEmpty(<String?>[subjectTitle]),
+      sourceType: plainResult.sourceType,
+      wasTruncated: plainResult.wasTruncated,
+      originalCharCount: plainResult.originalCharCount,
+      pageCount: plainResult.pageCount,
+    );
+  }
+
+  static String _stripTrailingUrlPunct(String rawUrl) {
+    var end = rawUrl.length;
+    while (end > 0 && _trailingUrlPuncts.contains(rawUrl[end - 1])) {
+      end--;
+    }
+    return rawUrl.substring(0, end);
   }
 
   /// 安全下載並解析網頁文章（含手動轉址逐跳 SSRF 檢查與 5 MB 流量熔斷）。

@@ -401,5 +401,47 @@ void main() {
       expect(out.wasTruncated, isTrue);
       expect(out.text, isNot(endsWith('6.')));
     });
+
+    test('smart shared-text routing fetches title+single URL and keeps long prose or multi-URL text intact', () async {
+      var httpCalls = 0;
+      final dio = Dio();
+      dio.httpClientAdapter = _FakeShareHttpAdapter((options) {
+        httpCalls++;
+        return ResponseBody.fromBytes(
+          utf8.encode('<article><p>這是一篇從新聞分享連結成功抓回來的完整報導內容，字數足夠通過門檻。</p></article>'),
+          200,
+          headers: {
+            Headers.contentTypeHeader: ['text/html; charset=utf-8'],
+          },
+        );
+      });
+
+      final extractor = ShareContentExtractor(dio: dio);
+
+      // 1. 標題＋單一 URL → 觸發抓網頁，並以剩餘標題兜底
+      final newsRes = await extractor.extractFromSharedText(
+        '【快訊】台積電法說會重點\nhttps://example.com/news',
+      );
+      expect(httpCalls, 1);
+      expect(newsRes.sourceType, ShareSourceType.url);
+      expect(newsRes.title, '【快訊】台積電法說會重點');
+      expect(newsRes.text, contains('完整報導內容'));
+
+      // 2. > 120 字長文末尾附連結 → 保留全文不觸發 HTTP
+      final longBody = '${'這是一段很長的心得分享內容。' * 10}\n參考：https://example.com/ref';
+      expect(longBody.length, greaterThan(130));
+      final longRes = await extractor.extractFromSharedText(longBody);
+      expect(httpCalls, 1);
+      expect(longRes.sourceType, ShareSourceType.plainText);
+      expect(longRes.text, contains('很長的心得分享內容'));
+      expect(longRes.text, contains('https://example.com/ref'));
+
+      // 3. 多連結貼文 → 保留全文不觸發 HTTP
+      final multiUrl = '推薦兩個好網站 https://example.com/a 和 https://example.com/b';
+      final multiRes = await extractor.extractFromSharedText(multiUrl);
+      expect(httpCalls, 1);
+      expect(multiRes.sourceType, ShareSourceType.plainText);
+      expect(multiRes.text, multiUrl);
+    });
   });
 }

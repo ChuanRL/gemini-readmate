@@ -11,14 +11,24 @@ import '../../services/prompt_generator.dart';
 import '../../services/storage_service.dart';
 import '../../services/4_tts/audio_sentence_aligner.dart';
 import '../../services/4_tts/text_chunker.dart';
+import '../../services/share/android_share_bridge.dart';
+import '../../services/share/pdf_text_extractor.dart';
+import '../../services/share/share_content_extractor.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:gemini_readmate/l10n/generated/app_localizations.dart';
 import 'settings_screen.dart';
 
-/// 核心畫面：相機掃描 → Gemini API 朗讀
+/// 核心畫面：相機掃描 / 跨 App 分享 → Gemini API 朗讀
 /// UI 狀態機：掃描中 → 朗讀中 → 已暫停 → 下一頁
 class CameraReaderScreen extends StatefulWidget {
-  const CameraReaderScreen({super.key});
+  const CameraReaderScreen({
+    super.key,
+    this.initialShare,
+    this.shareExtractor,
+  });
+
+  final IncomingSharePayload? initialShare;
+  final ShareContentExtractor? shareExtractor;
 
   @override
   State<CameraReaderScreen> createState() => _CameraReaderScreenState();
@@ -30,6 +40,7 @@ class _AudioChunk {
   final String text;
   final List<String> sentences;
   final List<GlobalKey> sentenceKeys;
+  final Set<int> paragraphBreakAfterIndices;
   final bool isTitle = false;
   final bool isEndOfBlock;
   String? audioFilePath;
@@ -42,6 +53,7 @@ class _AudioChunk {
   _AudioChunk({
     required this.text,
     required this.sentences,
+    this.paragraphBreakAfterIndices = const {},
     this.isEndOfBlock = false,
   }) : sentenceKeys = List<GlobalKey>.generate(
           sentences.length,
@@ -98,6 +110,15 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
   static const int _stabilityThreshold = 15; // 容忍的像素平均差異 (越低越嚴格)
   static const int _requiredStableFrames = 15; // 約 1.5 ~ 2.5 秒的穩定幀數
 
+  // --- 跨 App 分享朗讀狀態 ---
+  late final ShareContentExtractor _shareExtractor;
+  bool _isShareMode = false;
+  bool _isLoadingShare = false;
+  String? _shareTitle;
+  ShareSourceType? _shareSourceType;
+  bool _shareWasTruncated = false;
+  String? _activeSharedFilePath;
+
   // --- 流水線 TTS 狀態機變數 ---
   final TextChunker _textChunker = TextChunker();
 
@@ -128,11 +149,27 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
   @override
   void initState() {
     super.initState();
+    _shareExtractor = widget.shareExtractor ??
+        ShareContentExtractor(
+          pdfExtractor: const PdfrxTextExtractor(),
+          dnsLookup: InternetAddress.lookup,
+        );
     _initAppInfo();
     unawaited(_cleanupStaleTempAudioFiles());
     unawaited(GeminiService.prewarmModels());
-    _initCameraWithPermission();
     _initAudioPlayer();
+
+    final incoming = widget.initialShare;
+    if (incoming != null) {
+      _isShareMode = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          unawaited(_startShareReading(incoming));
+        }
+      });
+    } else {
+      _initCameraWithPermission();
+    }
 
     // 監聽播放進度更新逐句高亮（僅於實際變動時通知局部重建）
     _playerPositionSubscription = _audioPlayer.onPositionChanged.listen((Duration pos) {
@@ -275,6 +312,210 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
     }
   }
 
+  @override
+  void didUpdateWidget(covariant CameraReaderScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final incoming = widget.initialShare;
+    if (incoming != null && incoming.id != oldWidget.initialShare?.id) {
+      unawaited(_handleHotIncomingShare(incoming));
+    }
+  }
+
+  Future<void> _handleHotIncomingShare(IncomingSharePayload payload) async {
+    _pageSessionId++;
+    _isDetecting = false;
+    _isOcrFinished = false;
+    _isPageFinished = false;
+    _isChunkPlaying = false;
+    _isChunkPaused = false;
+    _isStartingPlayback = false;
+    _isQuotaDialogShown = false;
+    _prefetchSessionId = null;
+    _prefetchPending = false;
+    _textChunker.reset();
+    _setHighlight(-1, -1);
+    final oldChunks = List<_AudioChunk>.from(_chunks);
+    _chunks.clear();
+    _currentPlayingIndex = -1;
+    final previousSharedFile = _activeSharedFilePath;
+    if (previousSharedFile != null && previousSharedFile != payload.filePath) {
+      _activeSharedFilePath = null;
+      unawaited(AndroidShareBridge.cleanupSharedFile(previousSharedFile));
+    }
+    await _audioPlayer.stop();
+    GeminiService.cancelRequest();
+    _cleanupChunkFiles(oldChunks);
+    if (!mounted) return;
+    await _startShareReading(payload);
+  }
+
+  String _mapShareError(ShareExtractErrorCode code, AppLocalizations l10n) {
+    switch (code) {
+      case ShareExtractErrorCode.unsupportedLegacyDoc:
+        return l10n.share_err_legacy_doc;
+      case ShareExtractErrorCode.scannedPdfNoText:
+        return l10n.share_err_scanned_pdf;
+      case ShareExtractErrorCode.encryptedOrCorruptedPdf:
+        return l10n.share_err_pdf_corrupt;
+      case ShareExtractErrorCode.invalidDocx:
+        return l10n.share_err_invalid_docx;
+      case ShareExtractErrorCode.invalidUrl:
+        return l10n.share_err_invalid_url;
+      case ShareExtractErrorCode.httpFailed:
+        return l10n.share_err_http_failed;
+      case ShareExtractErrorCode.timeout:
+        return l10n.share_err_timeout;
+      case ShareExtractErrorCode.fileTooLarge:
+        return l10n.share_err_too_large;
+      case ShareExtractErrorCode.emptyContent:
+        return l10n.share_err_empty;
+    }
+  }
+
+  String _shareSourceBadge(ShareSourceType? type) {
+    switch (type) {
+      case ShareSourceType.url:
+        return 'WEB';
+      case ShareSourceType.pdf:
+        return 'PDF';
+      case ShareSourceType.docx:
+        return 'DOCX';
+      case ShareSourceType.txt:
+      case ShareSourceType.plainText:
+        return 'TEXT';
+      case null:
+        return 'SHARE';
+    }
+  }
+
+  Future<void> _startShareReading(IncomingSharePayload payload) async {
+    final l10n = AppLocalizations.of(context)!;
+    final int sessionId = ++_pageSessionId;
+    final oldChunks = List<_AudioChunk>.from(_chunks);
+    _chunks.clear();
+    _cleanupChunkFiles(oldChunks);
+    _textChunker.reset();
+    _isOcrFinished = false;
+    _isPageFinished = false;
+    _isChunkPlaying = false;
+    _isChunkPaused = false;
+    _isStartingPlayback = false;
+    _isQuotaDialogShown = false;
+    _prefetchSessionId = null;
+    _prefetchPending = false;
+    _currentPlayingIndex = -1;
+    _setHighlight(-1, -1);
+    _activeSharedFilePath = payload.filePath;
+
+    setState(() {
+      _isShareMode = true;
+      _isLoadingShare = true;
+      _isConnecting = true;
+      _state = ReaderState.reading;
+      _displayText = '';
+      _debugLogs = '';
+      _shareTitle = null;
+      _shareSourceType = null;
+      _shareWasTruncated = false;
+    });
+
+    void releaseActiveFile() {
+      final path = _activeSharedFilePath;
+      if (path != null && path == payload.filePath) {
+        _activeSharedFilePath = null;
+        unawaited(AndroidShareBridge.cleanupSharedFile(path));
+      }
+    }
+
+    try {
+      if (payload.kind == 'error') {
+        if (payload.errorCode == 'file_too_large') {
+          throw const ShareExtractException(ShareExtractErrorCode.fileTooLarge);
+        }
+        throw const ShareExtractException(ShareExtractErrorCode.emptyContent);
+      }
+
+      final ShareExtractResult result;
+      if (payload.kind == 'file' && payload.filePath != null) {
+        result = await _shareExtractor.extractFromFile(
+          payload.filePath!,
+          mimeType: payload.mimeType,
+        );
+      } else if (payload.kind == 'text' && payload.text != null) {
+        result = await _shareExtractor.extractFromSharedText(
+          payload.text!,
+          subjectTitle: payload.subject,
+        );
+      } else {
+        throw const ShareExtractException(ShareExtractErrorCode.emptyContent);
+      }
+
+      releaseActiveFile();
+      if (!mounted || sessionId != _pageSessionId) return;
+
+      _addDebugLog(
+        '【分享模式】來源: ${_shareSourceBadge(result.sourceType)} | 字數: ${result.text.length}'
+        '${result.wasTruncated ? " (已從 ${result.originalCharCount} 字截斷)" : ""}',
+      );
+
+      final produced = _textChunker.addBlocks(
+        [
+          {'block_type': 'STORY_TEXT', 'text': result.text}
+        ],
+        isLast: true,
+        skipContains: l10n.error_read_failed,
+        mode: ChunkingMode.maxBatch,
+      );
+      _isOcrFinished = true;
+
+      if (produced.isEmpty) {
+        setState(() {
+          _isLoadingShare = false;
+          _isConnecting = false;
+        });
+        _showErrorDialog(l10n.share_err_empty);
+        return;
+      }
+
+      setState(() {
+        _isLoadingShare = false;
+        _isConnecting = false;
+        _shareTitle = result.title;
+        _shareSourceType = result.sourceType;
+        _shareWasTruncated = result.wasTruncated;
+        _displayText = result.text;
+        for (final chunk in produced) {
+          _chunks.add(_AudioChunk(
+            text: chunk.text,
+            sentences: chunk.sentences,
+            paragraphBreakAfterIndices: chunk.paragraphBreakAfterIndices,
+            isEndOfBlock: chunk.isEndOfBlock,
+          ));
+        }
+      });
+
+      _prefetchNextChunks();
+    } on ShareExtractException catch (e) {
+      releaseActiveFile();
+      if (!mounted || sessionId != _pageSessionId) return;
+      _addDebugLog('❌ 分享內容解析失敗: $e');
+      setState(() {
+        _isLoadingShare = false;
+        _isConnecting = false;
+      });
+      _showErrorDialog(_mapShareError(e.code, l10n));
+    } catch (e) {
+      releaseActiveFile();
+      if (!mounted || sessionId != _pageSessionId) return;
+      _addDebugLog('❌ 分享處理異常: $e');
+      setState(() {
+        _isLoadingShare = false;
+        _isConnecting = false;
+      });
+      _showErrorDialog(e.toString());
+    }
+  }
+
   /// 顯示詳細錯誤對話框 (支援文字選取複製)
   void _showErrorDialog(String error) {
     if (!mounted) return;
@@ -301,9 +542,17 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
               _setHighlight(-1, -1);
               _audioPlayer.stop();
               GeminiService.cancelRequest();
+              final staleShareFile = _activeSharedFilePath;
+              _activeSharedFilePath = null;
+              unawaited(AndroidShareBridge.cleanupSharedFile(staleShareFile));
               final oldChunks = List<_AudioChunk>.from(_chunks);
               setState(() {
                 _state = ReaderState.scanning; // 強制切回相機模式
+                _isShareMode = false;
+                _isLoadingShare = false;
+                _shareTitle = null;
+                _shareSourceType = null;
+                _shareWasTruncated = false;
                 _displayText = '';
                 _chunks.clear();
                 _currentPlayingIndex = -1;
@@ -312,10 +561,14 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
               _cleanupChunkFiles(oldChunks);
               
               // 給予人類 3 秒的絕對安全期 (發呆/舉起手)，
-              // 3 秒後才啟動防手震偵測 (此後需保持畫面穩定約 2 秒才會觸發拍照)
+              // 3 秒後才啟動防手震偵測；分享模式冷啟動尚未建立相機時則懶啟動權限與相機
               Future.delayed(const Duration(seconds: 3), () {
                 if (mounted && _state == ReaderState.scanning) {
-                  _startStabilityDetection();
+                  if (_controller == null) {
+                    unawaited(_initCameraWithPermission());
+                  } else {
+                    _startStabilityDetection();
+                  }
                 }
               });
             },
@@ -631,6 +884,7 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
         _chunks.add(_AudioChunk(
           text: chunk.text,
           sentences: chunk.sentences,
+          paragraphBreakAfterIndices: chunk.paragraphBreakAfterIndices,
           isEndOfBlock: chunk.isEndOfBlock,
         ));
       }
@@ -1043,8 +1297,16 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
     _textChunker.reset();
     _setHighlight(-1, -1);
     final oldChunks = List<_AudioChunk>.from(_chunks);
+    final staleShareFile = _activeSharedFilePath;
+    _activeSharedFilePath = null;
+    unawaited(AndroidShareBridge.cleanupSharedFile(staleShareFile));
     setState(() {
       _state = ReaderState.scanning;
+      _isShareMode = false;
+      _isLoadingShare = false;
+      _shareTitle = null;
+      _shareSourceType = null;
+      _shareWasTruncated = false;
       _displayText = '';
       _chunks.clear();
       _currentPlayingIndex = -1;
@@ -1055,7 +1317,11 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
     GeminiService.cancelRequest(); // 取消可能還在進行的 API 請求
     _cleanupChunkFiles(oldChunks);
     if (mounted && _state == ReaderState.scanning) {
-      _startStabilityDetection(); // 重新啟動穩定度偵測
+      if (_controller == null) {
+        unawaited(_initCameraWithPermission());
+      } else {
+        _startStabilityDetection(); // 重新啟動穩定度偵測
+      }
     }
   }
 
@@ -1068,6 +1334,7 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
     }
     _isDetecting = false;
     _controller?.dispose();
+    unawaited(AndroidShareBridge.cleanupSharedFile(_activeSharedFilePath));
     _cleanupChunkFiles(_chunks);
     _playerCompleteSubscription?.cancel();
     _playerPositionSubscription?.cancel();
@@ -1100,74 +1367,145 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          if (_chunks.isEmpty)
-                            Text(
-                              _displayText,
-                              style: const TextStyle(
-                                fontSize: 22,
-                                color: Colors.brown,
-                                height: 1.8,
-                              ),
-                            )
-                          else
-                            ValueListenableBuilder<({int chunk, int sentence})>(
-                              valueListenable: _activeHighlight,
-                              builder: (context, highlight, _) {
-                                return Column(
-                                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                                  children: _chunks.asMap().entries.map((entry) {
-                                    final cIdx = entry.key;
-                                    final chunk = entry.value;
-                                    final spans = <InlineSpan>[];
-                                    for (int sIdx = 0; sIdx < chunk.sentences.length; sIdx++) {
-                                      if (sIdx > 0 &&
-                                          TextChunker.needsSpaceBetweenSentences(
-                                            chunk.sentences[sIdx - 1],
-                                            chunk.sentences[sIdx],
-                                          )) {
-                                        spans.add(const TextSpan(text: ' '));
-                                      }
-                                      final isActive =
-                                          highlight.chunk == cIdx && highlight.sentence == sIdx;
-                                      spans.add(
-                                        WidgetSpan(
-                                          alignment: PlaceholderAlignment.middle,
-                                          child: SizedBox(
-                                            key: chunk.sentenceKeys[sIdx],
-                                            width: 0,
-                                            height: 22,
+                          SelectionArea(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                if (_isShareMode &&
+                                    ((_shareTitle != null && _shareTitle!.isNotEmpty) ||
+                                        _shareSourceType != null))
+                                  Padding(
+                                    padding: const EdgeInsets.only(bottom: 12),
+                                    child: Wrap(
+                                      spacing: 8,
+                                      runSpacing: 6,
+                                      crossAxisAlignment: WrapCrossAlignment.center,
+                                      children: [
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 8,
+                                            vertical: 3,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: Colors.brown.shade100,
+                                            borderRadius: BorderRadius.circular(8),
+                                          ),
+                                          child: Text(
+                                            _shareSourceBadge(_shareSourceType),
+                                            style: TextStyle(
+                                              fontSize: 12,
+                                              fontWeight: FontWeight.bold,
+                                              color: Colors.brown.shade800,
+                                            ),
                                           ),
                                         ),
-                                      );
-                                      spans.add(
-                                        TextSpan(
-                                          text: chunk.sentences[sIdx],
-                                          style: TextStyle(
-                                            fontSize: 22,
-                                            height: 1.8,
-                                            color: isActive
-                                                ? Colors.orange.shade900
-                                                : Colors.brown,
-                                            fontWeight: isActive
-                                                ? FontWeight.bold
-                                                : FontWeight.normal,
-                                            backgroundColor: isActive
-                                                ? Colors.orange.shade100
-                                                : Colors.transparent,
+                                        if (_shareTitle != null && _shareTitle!.isNotEmpty)
+                                          Text(
+                                            _shareTitle!,
+                                            style: TextStyle(
+                                              fontSize: 18,
+                                              fontWeight: FontWeight.bold,
+                                              color: Colors.brown.shade900,
+                                            ),
                                           ),
-                                        ),
-                                      );
-                                    }
-                                    return Padding(
-                                      padding: const EdgeInsets.only(bottom: 16),
-                                      child: Text.rich(
-                                        TextSpan(children: spans),
+                                      ],
+                                    ),
+                                  ),
+                                if (_isShareMode && _shareWasTruncated)
+                                  Container(
+                                    margin: const EdgeInsets.only(bottom: 16),
+                                    padding: const EdgeInsets.all(10),
+                                    decoration: BoxDecoration(
+                                      color: Colors.amber.shade50,
+                                      borderRadius: BorderRadius.circular(10),
+                                      border: Border.all(color: Colors.amber.shade300),
+                                    ),
+                                    child: Text(
+                                      AppLocalizations.of(context)!.share_truncated_hint,
+                                      style: TextStyle(
+                                        fontSize: 14,
+                                        color: Colors.brown.shade800,
                                       ),
-                                    );
-                                  }).toList(),
-                                );
-                              },
+                                    ),
+                                  ),
+                                if (_chunks.isEmpty)
+                                  Text(
+                                    _displayText,
+                                    style: const TextStyle(
+                                      fontSize: 22,
+                                      color: Colors.brown,
+                                      height: 1.8,
+                                    ),
+                                  )
+                                else
+                                  ValueListenableBuilder<({int chunk, int sentence})>(
+                                    valueListenable: _activeHighlight,
+                                    builder: (context, highlight, _) {
+                                      return Column(
+                                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                                        children: _chunks.asMap().entries.map((entry) {
+                                          final cIdx = entry.key;
+                                          final chunk = entry.value;
+                                          final spans = <InlineSpan>[];
+                                          for (int sIdx = 0; sIdx < chunk.sentences.length; sIdx++) {
+                                            if (sIdx > 0 &&
+                                                !chunk.paragraphBreakAfterIndices
+                                                    .contains(sIdx - 1) &&
+                                                TextChunker.needsSpaceBetweenSentences(
+                                                  chunk.sentences[sIdx - 1],
+                                                  chunk.sentences[sIdx],
+                                                )) {
+                                              spans.add(const TextSpan(text: ' '));
+                                            }
+                                            final isActive =
+                                                highlight.chunk == cIdx &&
+                                                    highlight.sentence == sIdx;
+                                            spans.add(
+                                              WidgetSpan(
+                                                alignment: PlaceholderAlignment.middle,
+                                                child: SizedBox(
+                                                  key: chunk.sentenceKeys[sIdx],
+                                                  width: 0,
+                                                  height: 22,
+                                                ),
+                                              ),
+                                            );
+                                            spans.add(
+                                              TextSpan(
+                                                text: chunk.sentences[sIdx],
+                                                style: TextStyle(
+                                                  fontSize: 22,
+                                                  height: 1.8,
+                                                  color: isActive
+                                                      ? Colors.orange.shade900
+                                                      : Colors.brown,
+                                                  fontWeight: isActive
+                                                      ? FontWeight.bold
+                                                      : FontWeight.normal,
+                                                  backgroundColor: isActive
+                                                      ? Colors.orange.shade100
+                                                      : Colors.transparent,
+                                                ),
+                                              ),
+                                            );
+                                            if (chunk.paragraphBreakAfterIndices.contains(sIdx) &&
+                                                sIdx < chunk.sentences.length - 1) {
+                                              spans.add(const TextSpan(text: '\n\n'));
+                                            }
+                                          }
+                                          return Padding(
+                                            padding: const EdgeInsets.only(bottom: 16),
+                                            child: Text.rich(
+                                              TextSpan(children: spans),
+                                            ),
+                                          );
+                                        }).toList(),
+                                      );
+                                    },
+                                  ),
+                              ],
                             ),
+                          ),
                           if (_debugLogs.isNotEmpty) ...[
                             const SizedBox(height: 32),
                             Container(
@@ -1239,7 +1577,12 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
                   children: [
                     const CircularProgressIndicator(color: Colors.white),
                     const SizedBox(height: 16),
-                    Text(AppLocalizations.of(context)!.camera_communicating, style: const TextStyle(color: Colors.white, fontSize: 18)),
+                    Text(
+                      _isLoadingShare
+                          ? AppLocalizations.of(context)!.share_loading
+                          : AppLocalizations.of(context)!.camera_communicating,
+                      style: const TextStyle(color: Colors.white, fontSize: 18),
+                    ),
                   ],
                 ),
               ),
@@ -1254,13 +1597,17 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
               child: GestureDetector(
                 onLongPress: () async {
                   final navigator = Navigator.of(context);
-                  if (_controller?.value.isStreamingImages ?? false) {
-                    try {
-                      await _controller?.stopImageStream();
-                    } catch (_) {}
-                    _isDetecting = false;
+                  final hasCamera =
+                      !_isShareMode && _controller != null && _controller!.value.isInitialized;
+                  if (hasCamera) {
+                    if (_controller!.value.isStreamingImages) {
+                      try {
+                        await _controller!.stopImageStream();
+                      } catch (_) {}
+                      _isDetecting = false;
+                    }
+                    await _controller!.pausePreview();
                   }
-                  await _controller?.pausePreview();
                   
                   if (mounted) {
                     await navigator.push(
@@ -1268,11 +1615,14 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
                     );
                   }
                   
-                  if (mounted) {
+                  if (mounted &&
+                      !_isShareMode &&
+                      _controller != null &&
+                      _controller!.value.isInitialized) {
                     await Future.delayed(const Duration(seconds: 2));
-                    if (!mounted) return;
+                    if (!mounted || _isShareMode) return;
                     await _controller?.resumePreview();
-                    if (mounted && _state == ReaderState.scanning) {
+                    if (mounted && !_isShareMode && _state == ReaderState.scanning) {
                       _startStabilityDetection();
                     }
                   }

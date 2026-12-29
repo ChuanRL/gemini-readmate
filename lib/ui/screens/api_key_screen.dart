@@ -2,11 +2,19 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:gemini_readmate/l10n/generated/app_localizations.dart';
 import '../../services/core/gemini_api_client.dart';
+import '../../services/share/android_share_bridge.dart';
 import '../../services/storage_service.dart';
 import 'camera_reader_screen.dart';
 
 class ApiKeyScreen extends StatefulWidget {
-  const ApiKeyScreen({super.key});
+  const ApiKeyScreen({
+    super.key,
+    this.initialShare,
+    this.onKeySaved,
+  });
+
+  final IncomingSharePayload? initialShare;
+  final VoidCallback? onKeySaved;
 
   @override
   State<ApiKeyScreen> createState() => _ApiKeyScreenState();
@@ -35,9 +43,15 @@ class _ApiKeyScreenState extends State<ApiKeyScreen> {
     await StorageService.saveApiKeys(keys);
     GeminiApiClient.resetKeyCursors(clearModelCache: true);
     if (mounted) {
-      Navigator.of(context).pushReplacement(
-        MaterialPageRoute(builder: (_) => const CameraReaderScreen()),
-      );
+      if (widget.onKeySaved != null) {
+        widget.onKeySaved!();
+      } else {
+        Navigator.of(context).pushReplacement(
+          MaterialPageRoute(
+            builder: (_) => CameraReaderScreen(initialShare: widget.initialShare),
+          ),
+        );
+      }
     }
   }
 

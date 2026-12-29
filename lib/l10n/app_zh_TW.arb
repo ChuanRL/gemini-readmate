@@ -39,5 +39,16 @@
   "settings_quota_exceeded": "已達配額上限，請更換或新增 API Key 後再試一次",
   "@settings_quota_exceeded": {
     "description": "當所有的 API Key 額度都用完時，顯示給使用者的嚴重錯誤警告。"
-  }
+  },
+  "share_loading": "正在讀取分享內容...",
+  "share_truncated_hint": "這份內容較長，已為你截取前 12,000 字以方便朗讀。",
+  "share_err_legacy_doc": "目前尚未支援舊版 .doc 檔案，請先另存為 .docx 格式後再分享。",
+  "share_err_scanned_pdf": "這份 PDF 看起來是純掃描圖片（不含可選取文字），請改用相機直接拍攝書頁喔！",
+  "share_err_pdf_corrupt": "無法開啟這份 PDF，檔案可能已加密或損毀。",
+  "share_err_invalid_docx": "無法讀取這份 Word (.docx) 檔案，請確認格式正常後再試一次。",
+  "share_err_invalid_url": "無法開啟這個連結，目前僅支援公開的 http / https 網頁。",
+  "share_err_http_failed": "無法取得這個網頁的內容，請確認連結是否可瀏覽，或改用複製文字分享。",
+  "share_err_timeout": "讀取逾時，請確認網路連線後再試一次。",
+  "share_err_too_large": "分享的檔案或網頁太大了（上限：檔案 25 MB、網頁 5 MB）。",
+  "share_err_empty": "在分享的內容中找不到可朗讀的文字。"
 }

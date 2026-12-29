@@ -201,10 +201,344 @@ jobs:
                   elem = ET.Element("uses-permission")
                   elem.set("{http://schemas.android.com/apk/res/android}name", req)
                   root.insert(0, elem)
+
+          # Configure MainActivity for native Share (ACTION_SEND & ACTION_PROCESS_TEXT)
+          if app is not None:
+              ns = "{http://schemas.android.com/apk/res/android}"
+              main_activity = None
+              for act in app.findall("activity"):
+                  name = act.get(f"{ns}name", "")
+                  if name == ".MainActivity" or name.endswith(".MainActivity"):
+                      main_activity = act
+                      break
+              if main_activity is not None:
+                  main_activity.set(f"{ns}exported", "true")
+                  main_activity.set(f"{ns}launchMode", "singleTask")
+
+                  share_actions = {
+                      "android.intent.action.SEND",
+                      "android.intent.action.PROCESS_TEXT",
+                  }
+                  for existing_filter in list(main_activity.findall("intent-filter")):
+                      has_share_action = any(
+                          a.get(f"{ns}name") in share_actions
+                          for a in existing_filter.findall("action")
+                      )
+                      if has_share_action:
+                          main_activity.remove(existing_filter)
+
+                  send_filter = ET.SubElement(main_activity, "intent-filter")
+                  ET.SubElement(send_filter, "action", {f"{ns}name": "android.intent.action.SEND"})
+                  ET.SubElement(send_filter, "category", {f"{ns}name": "android.intent.category.DEFAULT"})
+                  for mime in [
+                      "text/plain",
+                      "text/markdown",
+                      "application/pdf",
+                      "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                      "application/msword",
+                  ]:
+                      ET.SubElement(send_filter, "data", {f"{ns}mimeType": mime})
+
+                  proc_filter = ET.SubElement(main_activity, "intent-filter")
+                  ET.SubElement(proc_filter, "action", {f"{ns}name": "android.intent.action.PROCESS_TEXT"})
+                  ET.SubElement(proc_filter, "category", {f"{ns}name": "android.intent.category.DEFAULT"})
+                  ET.SubElement(proc_filter, "data", {f"{ns}mimeType": "text/plain"})
                   
           tree.write(manifest_path, encoding="utf-8", xml_declaration=True)
           EOF
           python3 patch_manifest.py
+
+          cat << 'EOF' > patch_main_activity.py
+          import glob
+          import os
+          import re
+
+          matches = glob.glob("android/app/src/main/kotlin/**/MainActivity.kt", recursive=True)
+          if not matches:
+              raise FileNotFoundError("MainActivity.kt not found under android/app/src/main/kotlin")
+          target_path = matches[0]
+          with open(target_path, "r", encoding="utf-8") as f:
+              original = f.read()
+          pkg_match = re.search(r"^\s*package\s+([A-Za-z0-9_.]+)", original, re.MULTILINE)
+          package_name = pkg_match.group(1) if pkg_match else "com.chuanrl.gemini_readmate"
+
+          kotlin_code = f'''\
+          package {package_name}
+
+          import android.content.Intent
+          import android.net.Uri
+          import android.os.Build
+          import android.os.Bundle
+          import android.provider.OpenableColumns
+          import io.flutter.embedding.android.FlutterActivity
+          import io.flutter.embedding.engine.FlutterEngine
+          import io.flutter.plugin.common.EventChannel
+          import io.flutter.plugin.common.MethodChannel
+          import java.io.File
+          import java.io.FileOutputStream
+          import java.util.UUID
+
+          class MainActivity : FlutterActivity() {{
+              companion object {{
+                  private const val METHOD_CHANNEL = "com.chuanrl.gemini_readmate/share"
+                  private const val EVENT_CHANNEL = "com.chuanrl.gemini_readmate/share_events"
+                  private const val SHARE_CACHE_DIR = "shared_incoming"
+                  private const val MAX_FILE_BYTES = 25L * 1024L * 1024L
+                  private val ALLOWED_EXTS = setOf(".pdf", ".docx", ".doc", ".txt", ".md")
+              }}
+
+              private var pendingInitialShare: Map<String, Any?>? = null
+              private var shareEventSink: EventChannel.EventSink? = null
+
+              override fun onCreate(savedInstanceState: Bundle?) {{
+                  super.onCreate(savedInstanceState)
+                  cleanupStaleIncomingFiles()
+                  pendingInitialShare = extractSharePayload(intent)
+              }}
+
+              override fun onNewIntent(intent: Intent) {{
+                  super.onNewIntent(intent)
+                  setIntent(intent)
+                  val payload = extractSharePayload(intent) ?: return
+                  val sink = shareEventSink
+                  if (sink != null) {{
+                      sink.success(payload)
+                  }} else {{
+                      pendingInitialShare = payload
+                  }}
+              }}
+
+              override fun configureFlutterEngine(flutterEngine: FlutterEngine) {{
+                  super.configureFlutterEngine(flutterEngine)
+
+                  MethodChannel(flutterEngine.dartExecutor.binaryMessenger, METHOD_CHANNEL)
+                      .setMethodCallHandler {{ call, result ->
+                          when (call.method) {{
+                              "getInitialShare" -> {{
+                                  val payload = pendingInitialShare
+                                  pendingInitialShare = null
+                                  result.success(payload)
+                              }}
+                              "cleanupSharedFile" -> {{
+                                  val path = call.argument<String>("path")
+                                  deleteIfInIncomingDir(path)
+                                  result.success(true)
+                              }}
+                              else -> result.notImplemented()
+                          }}
+                      }}
+
+                  EventChannel(flutterEngine.dartExecutor.binaryMessenger, EVENT_CHANNEL)
+                      .setStreamHandler(object : EventChannel.StreamHandler {{
+                          override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {{
+                              shareEventSink = events
+                          }}
+
+                          override fun onCancel(arguments: Any?) {{
+                              shareEventSink = null
+                          }}
+                      }})
+              }}
+
+              private fun extractSharePayload(intent: Intent?): Map<String, Any?>? {{
+                  if (intent == null) return null
+                  return when (intent.action) {{
+                      Intent.ACTION_PROCESS_TEXT -> {{
+                          // 僅讀取選取文字，絕不呼叫 setResult 回寫來源 App
+                          val selected = intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)
+                              ?.toString()
+                              ?.trim()
+                          if (selected.isNullOrEmpty()) return null
+                          mapOf(
+                              "id" to UUID.randomUUID().toString(),
+                              "kind" to "text",
+                              "text" to selected,
+                              "mimeType" to "text/plain"
+                          )
+                      }}
+                      Intent.ACTION_SEND -> {{
+                          val mime = intent.type?.lowercase() ?: ""
+                          // 防 Chrome EXTRA_STREAM 截圖陷阱：純文字／Markdown 必先讀 EXTRA_TEXT，空白時才退讀 EXTRA_STREAM
+                          if (mime.startsWith("text/plain") || mime.startsWith("text/markdown")) {{
+                              val extraText = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)
+                                  ?.toString()
+                                  ?.trim()
+                              val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT)?.trim()
+                              if (!extraText.isNullOrEmpty()) {{
+                                  return mapOf(
+                                      "id" to UUID.randomUUID().toString(),
+                                      "kind" to "text",
+                                      "text" to extraText,
+                                      "subject" to subject,
+                                      "mimeType" to mime
+                                  )
+                              }}
+                          }}
+
+                          val streamUri = readStreamUri(intent) ?: return null
+                          copyContentUriToCache(streamUri, mime)
+                      }}
+                      else -> null
+                  }}
+              }}
+
+              private fun readStreamUri(intent: Intent): Uri? {{
+                  val extraUri: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {{
+                      intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                  }} else {{
+                      @Suppress("DEPRECATION")
+                      intent.getParcelableExtra(Intent.EXTRA_STREAM) as? Uri
+                  }}
+                  return extraUri ?: intent.clipData?.takeIf {{ it.itemCount > 0 }}?.getItemAt(0)?.uri
+              }}
+
+              private fun copyContentUriToCache(uri: Uri, intentMime: String): Map<String, Any?> {{
+                  val id = UUID.randomUUID().toString()
+                  if (uri.scheme?.lowercase() != "content") {{
+                      return mapOf(
+                          "id" to id,
+                          "kind" to "error",
+                          "errorCode" to "invalid_uri"
+                      )
+                  }}
+
+                  val authority = uri.authority?.lowercase() ?: ""
+                  val selfPkg = packageName.lowercase()
+                  if (authority == selfPkg || authority.startsWith("$selfPkg.")) {{
+                      return mapOf(
+                          "id" to id,
+                          "kind" to "error",
+                          "errorCode" to "invalid_uri"
+                      )
+                  }}
+
+                  val dataDir = applicationInfo.dataDir
+                  val rawPath = uri.path ?: ""
+                  if (!dataDir.isNullOrEmpty() && rawPath.startsWith(dataDir)) {{
+                      return mapOf(
+                          "id" to id,
+                          "kind" to "error",
+                          "errorCode" to "invalid_uri"
+                      )
+                  }}
+
+                  val resolvedMime = try {{
+                      contentResolver.getType(uri)?.lowercase() ?: intentMime
+                  }} catch (_: Exception) {{
+                      intentMime
+                  }}
+                  val ext = resolveWhitelistedExtension(uri, resolvedMime)
+                  val incomingDir = File(cacheDir, SHARE_CACHE_DIR)
+                  if (!incomingDir.exists()) incomingDir.mkdirs()
+                  val targetFile = File(incomingDir, "${{UUID.randomUUID()}}$ext")
+
+                  return try {{
+                      val inputStream = contentResolver.openInputStream(uri)
+                          ?: return mapOf(
+                              "id" to id,
+                              "kind" to "error",
+                              "errorCode" to "empty_content"
+                          )
+                      var totalBytes = 0L
+                      inputStream.use {{ input ->
+                          FileOutputStream(targetFile).use {{ output ->
+                              val buffer = ByteArray(16 * 1024)
+                              while (true) {{
+                                  val read = input.read(buffer)
+                                  if (read == -1) break
+                                  totalBytes += read
+                                  if (totalBytes > MAX_FILE_BYTES) {{
+                                      targetFile.delete()
+                                      return mapOf(
+                                          "id" to id,
+                                          "kind" to "error",
+                                          "errorCode" to "file_too_large"
+                                      )
+                                  }}
+                                  output.write(buffer, 0, read)
+                              }}
+                          }}
+                      }}
+                      if (totalBytes <= 0L) {{
+                          targetFile.delete()
+                          return mapOf(
+                              "id" to id,
+                              "kind" to "error",
+                              "errorCode" to "empty_content"
+                          )
+                      }}
+                      mapOf(
+                          "id" to id,
+                          "kind" to "file",
+                          "path" to targetFile.absolutePath,
+                          "mimeType" to resolvedMime
+                      )
+                  }} catch (_: Exception) {{
+                      if (targetFile.exists()) targetFile.delete()
+                      mapOf(
+                          "id" to id,
+                          "kind" to "error",
+                          "errorCode" to "empty_content"
+                      )
+                  }}
+              }}
+
+              private fun resolveWhitelistedExtension(uri: Uri, mime: String): String {{
+                  val displayName = try {{
+                      contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                          ?.use {{ cursor ->
+                              if (cursor.moveToFirst()) cursor.getString(0) else null
+                          }}
+                  }} catch (_: Exception) {{
+                      null
+                  }}
+                  if (!displayName.isNullOrEmpty()) {{
+                      val dotIdx = displayName.lastIndexOf('.')
+                      if (dotIdx >= 0) {{
+                          val candidate = displayName.substring(dotIdx).lowercase()
+                          if (candidate in ALLOWED_EXTS) return candidate
+                      }}
+                  }}
+                  return when {{
+                      mime == "application/pdf" -> ".pdf"
+                      mime == "application/vnd.openxmlformats-officedocument.wordprocessingml.document" -> ".docx"
+                      mime == "application/msword" -> ".doc"
+                      mime.startsWith("text/markdown") -> ".md"
+                      else -> ".txt"
+                  }}
+              }}
+
+              private fun cleanupStaleIncomingFiles() {{
+                  try {{
+                      val incomingDir = File(cacheDir, SHARE_CACHE_DIR)
+                      if (incomingDir.exists()) {{
+                          incomingDir.listFiles()?.forEach {{ file ->
+                              if (file.isFile) file.delete()
+                          }}
+                      }}
+                  }} catch (_: Exception) {{
+                  }}
+              }}
+
+              private fun deleteIfInIncomingDir(path: String?) {{
+                  if (path.isNullOrEmpty()) return
+                  try {{
+                      val incomingCanonical = File(cacheDir, SHARE_CACHE_DIR).canonicalPath + File.separator
+                      val target = File(path)
+                      if (target.canonicalPath.startsWith(incomingCanonical) && target.exists()) {{
+                          target.delete()
+                      }}
+                  }} catch (_: Exception) {{
+                  }}
+              }}
+          }}
+          '''
+          import textwrap
+          with open(target_path, "w", encoding="utf-8") as f:
+              f.write(textwrap.dedent(kotlin_code).lstrip())
+          print(f"Patched {target_path} (package={package_name})")
+          EOF
+          python3 patch_main_activity.py
           
       - name: Setup Keystore
         env:

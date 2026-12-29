@@ -1,11 +1,16 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:gemini_readmate/l10n/generated/app_localizations.dart';
 import 'ui/screens/api_key_screen.dart';
 import 'ui/screens/camera_reader_screen.dart';
+import 'services/share/android_share_bridge.dart';
 import 'services/storage_service.dart';
 import 'services/core/rpd_cache_service.dart';
+
+final GlobalKey<NavigatorState> rootNavigatorKey = GlobalKey<NavigatorState>();
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -26,6 +31,7 @@ class GeminiReadMateApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
+      navigatorKey: rootNavigatorKey,
       onGenerateTitle: (context) => AppLocalizations.of(context)?.app_title ?? '小樹懶伴讀',
       debugShowCheckedModeBanner: false,
       localizationsDelegates: AppLocalizations.localizationsDelegates,
@@ -83,18 +89,41 @@ class InitialRouteHandler extends StatefulWidget {
 class _InitialRouteHandlerState extends State<InitialRouteHandler> {
   bool _isLoading = true;
   bool _hasKey = false;
+  IncomingSharePayload? _pendingShare;
+  StreamSubscription<IncomingSharePayload>? _shareSubscription;
 
   @override
   void initState() {
     super.initState();
-    _checkApiKey();
+    _bootstrap();
+    _shareSubscription = AndroidShareBridge.shareStream.listen(_onHotShare);
   }
 
-  Future<void> _checkApiKey() async {
+  @override
+  void dispose() {
+    _shareSubscription?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _bootstrap() async {
     final keys = await StorageService.getValidApiKeys();
-    final key = keys.isNotEmpty ? keys.first : null;
+    final initialShare = await AndroidShareBridge.getInitialShare();
+    if (!mounted) return;
     setState(() {
-      _hasKey = key != null && key.isNotEmpty;
+      _hasKey = keys.isNotEmpty;
+      _pendingShare = initialShare;
+      _isLoading = false;
+    });
+  }
+
+  Future<void> _onHotShare(IncomingSharePayload payload) async {
+    final keys = await StorageService.getValidApiKeys();
+    if (!mounted) return;
+    // 若設定頁等子路由正遮擋主畫面，先安全退回 root，讓 CameraReaderScreen 透過 didUpdateWidget 接手新分享
+    rootNavigatorKey.currentState?.popUntil((route) => route.isFirst);
+    setState(() {
+      _hasKey = keys.isNotEmpty;
+      _pendingShare = payload;
       _isLoading = false;
     });
   }
@@ -104,7 +133,15 @@ class _InitialRouteHandlerState extends State<InitialRouteHandler> {
     if (_isLoading) {
       return const Scaffold(body: Center(child: CircularProgressIndicator()));
     }
-    // 若有 API Key，進入主相機畫面；否則進入 API Key 輸入畫面
-    return _hasKey ? const CameraReaderScreen() : const ApiKeyScreen();
+    // 若有 API Key，進入主畫面（含分享任務）；否則進入 API Key 頁面並保留 pendingShare
+    return _hasKey
+        ? CameraReaderScreen(initialShare: _pendingShare)
+        : ApiKeyScreen(
+            initialShare: _pendingShare,
+            onKeySaved: () {
+              if (!mounted) return;
+              setState(() => _hasKey = true);
+            },
+          );
   }
 }

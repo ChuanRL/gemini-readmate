@@ -53,6 +53,13 @@ No cluttered menus. No jarring error pop-ups to spook a child. Just point the ca
 - **Tiny-finger proof parent lock**  
   Kids only see big **Pause** and **Next Page** buttons. Every setting stays tucked behind a **translucent corner lock** that only opens with a deliberate long press.
 
+### Share From Any App (Web, PDF, Word `.docx` & Highlighted Text)
+
+- **One-tap sharing**: Share a web link, PDF, Word `.docx` file, or plain text directly to **Little Sloth Reading Buddy** from your browser, file manager, or reading app.
+- **Highlight-to-read**: Select any paragraph in another app and tap **Little Sloth Reading Buddy** in Android's floating text menu to hear it aloud immediately (original text is never modified).
+- **Clean article focus**: Strips navigation menus, captions, and tiny footnotes automatically, reads up to **12,000 characters** per share at natural sentence boundaries, and supports long-press copying of the story text.
+- **Good to know**: Legacy Word `.doc` files should be saved as `.docx` first; image-only scanned PDFs do not contain selectable text, so please photograph those pages with the camera instead.
+
 ---
 
 <a id="en-download"></a>
@@ -230,6 +237,13 @@ That's why our sister project is already underway: **Pure Offline Speed Edition 
 
 - **兒童防誤觸安全鎖**  
   主畫面只留「暫停」與「下一頁」大按鈕。所有設定都藏在角落的**半透明鎖頭**內，必須長按才會解鎖，避免孩子誤觸。
+
+### 跨 App 分享與反白朗讀（網址、PDF、Word `.docx` 與純文字）
+
+- **一鍵分享即聽**：從瀏覽器、檔案管理員或閱讀 App 直接把網頁連結、PDF、Word `.docx` 或純文字「分享」給**小樹懶伴讀**即可開始朗讀。
+- **反白選字直達朗讀**：在任何 App 反白選取一段文字後，從 Android 浮動工具列點選「小樹懶伴讀」就能立刻唸出（只讀取、不修改原文字）。
+- **智慧淨化正文**：自動過濾導覽列、圖說與極小註腳，單次最多於句末邊界截取 **12,000 字**以兼顧流暢與專注，並支援在朗讀畫面長按自由複製故事本文。
+- **貼心提醒**：舊版 Word `.doc` 檔案請先另存為 `.docx`；純掃描圖片 PDF（不含可選取文字）請改用相機直接拍攝書頁。
 
 ---
 
