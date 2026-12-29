@@ -430,7 +430,7 @@ jobs:
                   val ext = resolveWhitelistedExtension(uri, resolvedMime)
                   val incomingDir = File(cacheDir, SHARE_CACHE_DIR)
                   if (!incomingDir.exists()) incomingDir.mkdirs()
-                  val targetFile = File(incomingDir, "${{UUID.randomUUID()}}$ext")
+                  val targetFile = File(incomingDir, UUID.randomUUID().toString() + ext)
 
                   return try {{
                       val inputStream = contentResolver.openInputStream(uri)
