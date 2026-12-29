@@ -1,29 +1,46 @@
+import 'package:flutter/foundation.dart';
+
+/// 分塊模式：
+/// - cameraStream：相機即時拍書串流（保留短頁保護與首塊快啟）
+/// - maxBatch：外部分享純文字批量朗讀（跳過 5 句快啟，直達 30 句 / 600 加權單位）
+enum ChunkingMode { cameraStream, maxBatch }
+
+typedef _PendingSentence = ({String text, bool breakAfter, double weight});
+
 /// 單一 TTS 朗讀分塊，保留逐句清單供本地 WAV 對齊高亮使用
 class TextChunk {
   final List<String> sentences;
   final String text;
   final bool isEndOfBlock;
+  final Set<int> paragraphBreakAfterIndices;
 
   const TextChunk({
     required this.sentences,
     required this.text,
     this.isEndOfBlock = false,
+    this.paragraphBreakAfterIndices = const {},
   });
 }
 
-/// 純 Dart 分句、跨塊半句銜接（Carry-Over）與動態分塊引擎：
-/// - 句數主導階梯 [5, 30, 90] 搭配尾巴合併百分比，全程以完整句子切分維持 TTS 語氣
-/// - 短頁對稱保護（<= 8 句 且 <= 260 字）整頁合併為 1 塊，即使 4 框最後一框以 isLast:false 抵達亦不誤拆
-/// - 長頁快啟（>= 9 句 或 > 260 字）先吐出首塊（最多 5 句、上限 180 字）
-/// - 後續尾巴（<= currentTier * 1.5 且 <= 680 字）合併為最後 1 塊，超額依 600 字上限防爆
+/// 純 Dart 分句、跨塊半句銜接（Carry-Over）、標題停頓分離與動態分塊引擎：
+/// - cameraStream：句數主導階梯 [5, 30, 90] 搭配尾巴合併百分比
+///   * 短頁對稱保護（<= 10 句 且 <= 300 字）整頁合併為 1 塊
+///   * 長頁快啟（>= 11 句 或 > 300 字）先吐出首塊（最多 5 句、上限 260 字）
+///   * 串流中滿當前階梯或 >= 720 字才提前切塊（嚴格大於 680 尾巴吸收上限）
+///   * 收尾尾巴（<= currentTier * 1.5 且 <= 680 字）合併為最後 1 塊，超額依 600 字上限防爆
+/// - maxBatch：跳過快啟，每塊上限 30 句 / 600 加權單位（尾巴 <= 45 句且 <= 720 加權單位整包吸收）
 class TextChunker {
   static const List<int> _sentenceTiers = [5, 30, 90];
-  static const int shortPageMaxSentences = 8;
-  static const int shortPageMaxChars = 260;
-  static const int firstChunkMaxChars = 180;
-  static const int midStreamFlushMinChars = 550;
+  static const int shortPageMaxSentences = 10;
+  static const int shortPageMaxChars = 300;
+  static const int firstChunkMaxChars = 260;
+  static const int midStreamFlushMinChars = 720;
   static const int normalChunkMaxChars = 600;
   static const int tailAbsorbMaxChars = 680;
+  static const int maxBatchMaxSentences = 30;
+  static const double maxBatchMaxWeighted = 600.0;
+  static const int maxBatchTailAbsorbSentences = 45;
+  static const double maxBatchTailAbsorbWeighted = 720.0;
 
   static int _targetTierForEmitted(int emittedCount) {
     final idx = emittedCount < _sentenceTiers.length
@@ -33,25 +50,106 @@ class TextChunker {
   }
 
   static final RegExp _englishHyphenBreak = RegExp(r'([A-Za-z])-(?:\r?\n|\\n)([a-z])');
-  static final RegExp _lineBreakPattern = RegExp(r'\s*(?:\r?\n|\\n)\s*');
   static final RegExp _latinOrDigitChar = RegExp(r'[A-Za-z0-9\u00C0-\u024F]');
   static final RegExp _asciiSentenceJoinTail = RegExp(r'''[A-Za-z0-9\u00C0-\u024F.,;:!?)"']$''');
+  static final RegExp _cjkOrKanaOrHangulOrZhuyin = RegExp(
+    r'[\u4E00-\u9FFF\u3400-\u4DBF\u3040-\u30FF\uAC00-\uD7AF\u3100-\u312F\u31A0-\u31BF]',
+  );
+  static final RegExp _cjkOrKana = RegExp(r'[\u4E00-\u9FFF\u3400-\u4DBF\u3040-\u30FF]');
+  static final RegExp _stripWsAndPunct = RegExp(
+    r'''[\s.,!?;:'"()\[\]{}<>~`@#$%^&*\-_+=|\\/:。，、！？；：「」『』（）《》〈〉【】…—–─·～．]''',
+  );
+  static final RegExp _headingEndExclude = RegExp(r'[。！？.!?．｡，、；：,:;—–\-]$');
+  static final RegExp _structuredHeadingPrefix = RegExp(
+    r'^(?:[一二三四五六七八九十百千]+[、．.]|[（(][一二三四五六七八九十0-9]+[）)]|第[一二三四五六七八九十百千0-9]+[章節回課篇單元大隊部條]|(?!\d+[．.]\d)\d+[、．.]\s*\S|(?:Chapter|Section|Part|Unit)\s+\S)',
+  );
 
   static const Set<String> _terminalPuncts = {'。', '！', '？', '.', '!', '?', '．', '｡'};
   static const Set<String> _closingBrackets = {'」', '』', '”', '’', '"', "'", '）', ')'};
   static const Set<String> _leadingAttachClosers = {'」', '』', '”', '’', '）', ')'};
 
   String _carryOver = '';
-  final List<String> _pendingSentences = [];
+  final List<_PendingSentence> _pending = [];
   int _emittedCount = 0;
 
   int get emittedCount => _emittedCount;
-  bool get hasPending => _pendingSentences.isNotEmpty || _carryOver.isNotEmpty;
+  bool get hasPending => _pending.isNotEmpty || _carryOver.isNotEmpty;
 
   void reset() {
     _carryOver = '';
-    _pendingSentences.clear();
+    _pending.clear();
     _emittedCount = 0;
+  }
+
+  /// 估算語音加權長度（純整數 rune 範圍比對：CJK／假名／韓文／注音 1.0、數字 0.8、其餘 0.35）
+  @visibleForTesting
+  static double weightedSpeechLength(String s) {
+    double total = 0.0;
+    for (final r in s.runes) {
+      if ((r >= 0x4E00 && r <= 0x9FFF) ||
+          (r >= 0x3400 && r <= 0x4DBF) ||
+          (r >= 0x3040 && r <= 0x30FF) ||
+          (r >= 0xAC00 && r <= 0xD7AF) ||
+          (r >= 0x3100 && r <= 0x312F) ||
+          (r >= 0x31A0 && r <= 0x31BF)) {
+        total += 1.0;
+      } else if (r >= 0x30 && r <= 0x39) {
+        total += 0.8;
+      } else {
+        total += 0.35;
+      }
+    }
+    return total;
+  }
+
+  static _PendingSentence _makePending(String text, {required bool breakAfter}) {
+    return (text: text, breakAfter: breakAfter, weight: weightedSpeechLength(text));
+  }
+
+  static bool _isPureLatinLine(String line) {
+    final core = line.replaceAll(_stripWsAndPunct, '');
+    if (core.isEmpty) return false;
+    return !_cjkOrKanaOrHangulOrZhuyin.hasMatch(core);
+  }
+
+  static bool _endsWithTerminalPunct(String s) {
+    int i = s.length - 1;
+    while (i >= 0 && (s[i].trim().isEmpty || _closingBrackets.contains(s[i]))) {
+      i--;
+    }
+    return i >= 0 && _terminalPuncts.contains(s[i]);
+  }
+
+  static bool _hasStructuredHeadingPrefix(String line) {
+    if (line.isEmpty || _headingEndExclude.hasMatch(line)) return false;
+    final bool pureLatin = _isPureLatinLine(line);
+    final int maxPrefixLen = pureLatin ? 50 : 28;
+    return line.length <= maxPrefixLen && _structuredHeadingPrefix.hasMatch(line);
+  }
+
+  static bool _isStandaloneHeading(
+    String line, {
+    required int lineIndex,
+    required String nextLine,
+  }) {
+    if (line.isEmpty || nextLine.isEmpty) return false;
+    if (_headingEndExclude.hasMatch(line)) return false;
+    if (_hasStructuredHeadingPrefix(line)) return true;
+
+    // 規則 (b)：區塊第 1 行極短文字，且緊接之下一行顯著更長（如繪本書名接長內文）
+    // 加上最小下一行長度下限，避免誤將「過低則無\n法得到正確讀數。」等短折行判為標題
+    if (lineIndex == 0) {
+      final bool pureLatin = _isPureLatinLine(line);
+      final int maxTitleLen = pureLatin ? 40 : 20;
+      final int minRatioNextLen = pureLatin ? 30 : 15;
+      final int absNextMin = pureLatin ? 45 : 25;
+      if (line.length <= maxTitleLen &&
+          ((nextLine.length >= line.length * 1.5 && nextLine.length >= minRatioNextLen) ||
+              nextLine.length >= absNextMin)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /// 判斷兩句在視覺／TTS 串接時是否應補 1 個空格（CJK 直連不留多餘空白，拉丁語系補空格）
@@ -62,14 +160,28 @@ class TextChunker {
     return _asciiSentenceJoinTail.hasMatch(a) && _latinOrDigitChar.hasMatch(b[0]);
   }
 
-  static String joinSentences(List<String> sentences) {
+  static String joinSentences(
+    List<String> sentences, {
+    Set<int> paragraphBreakAfterIndices = const {},
+  }) {
     if (sentences.isEmpty) return '';
-    final buf = StringBuffer(sentences.first);
-    for (int i = 1; i < sentences.length; i++) {
-      if (needsSpaceBetweenSentences(sentences[i - 1], sentences[i])) {
-        buf.write(' ');
+    final buf = StringBuffer();
+    for (int i = 0; i < sentences.length; i++) {
+      final current = sentences[i];
+      if (i > 0 && !paragraphBreakAfterIndices.contains(i - 1)) {
+        if (needsSpaceBetweenSentences(sentences[i - 1], current)) {
+          buf.write(' ');
+        }
       }
-      buf.write(sentences[i]);
+      buf.write(current);
+      if (paragraphBreakAfterIndices.contains(i)) {
+        if (!_endsWithTerminalPunct(current)) {
+          buf.write(_cjkOrKana.hasMatch(current) ? '。' : '.');
+        }
+        if (i < sentences.length - 1) {
+          buf.write('\n\n');
+        }
+      }
     }
     return buf.toString();
   }
@@ -84,23 +196,91 @@ class TextChunker {
     return (leftIsLatin && rightIsLatin) ? '$left $right' : '$left$right';
   }
 
+  static String _joinWrapFragments(String a, String b) {
+    final left = a.trimRight();
+    final right = b.trimLeft();
+    if (left.isEmpty) return right;
+    if (right.isEmpty) return left;
+    final prevIsLatin = _asciiSentenceJoinTail.hasMatch(left[left.length - 1]);
+    final nextIsLatin = _latinOrDigitChar.hasMatch(right[0]);
+    return (prevIsLatin && nextIsLatin) ? '$left $right' : '$left$right';
+  }
+
   /// 跨行智慧正規化：
   /// 1. 還原英文行尾斷字連字號（如 `beam cur-\nrent` → `beam current`）
-  /// 2. 兩側皆為拉丁／英數（或 ASCII 句點接拉丁）才轉單一空格；其餘 CJK／全形標點直接接合
+  /// 2. 保留空行（`\n\n` 以上）與獨立短標題段落邊界（輸出 `\n\n`）
+  /// 3. 一般內文折行：兩側皆為拉丁／英數（或 ASCII 句點接拉丁）才轉單一空格；其餘 CJK 無縫接合
   static String normalizeNewlines(String input) {
-    var text = input.replaceAllMapped(
+    var text = input.replaceAll('\\n', '\n').replaceAll('\r\n', '\n').replaceAll('\r', '\n');
+    text = text.replaceAllMapped(
       _englishHyphenBreak,
       (m) => '${m.group(1)}${m.group(2)}',
     );
-    text = text.replaceAllMapped(_lineBreakPattern, (m) {
-      if (m.start == 0 || m.end >= text.length) return '';
-      final prev = text[m.start - 1];
-      final next = text[m.end];
-      final prevIsLatin = _asciiSentenceJoinTail.hasMatch(prev);
-      final nextIsLatin = _latinOrDigitChar.hasMatch(next);
-      return (prevIsLatin && nextIsLatin) ? ' ' : '';
-    });
-    return text.trim();
+
+    final rawLines = text.split('\n');
+    int lastNonEmptyIdx = -1;
+    for (int i = rawLines.length - 1; i >= 0; i--) {
+      if (rawLines[i].trim().isNotEmpty) {
+        lastNonEmptyIdx = i;
+        break;
+      }
+    }
+    final paragraphs = <String>[];
+    String current = '';
+    int lineIndexInParagraph = 0;
+
+    for (int i = 0; i < rawLines.length; i++) {
+      final line = rawLines[i].trim();
+      if (line.isEmpty) {
+        if (current.isNotEmpty) {
+          paragraphs.add(current);
+          current = '';
+          lineIndexInParagraph = 0;
+        }
+        continue;
+      }
+
+      String nextLine = '';
+      if (i + 1 < rawLines.length) {
+        nextLine = rawLines[i + 1].trim();
+      }
+      final bool hasNextContent = i < lastNonEmptyIdx;
+
+      // 若前段已有文字且本行符合結構化標題前綴，只要後方仍有非空行（含隔空行）即先結束前段
+      if (current.isNotEmpty &&
+          hasNextContent &&
+          _hasStructuredHeadingPrefix(line)) {
+        paragraphs.add(current);
+        current = '';
+        lineIndexInParagraph = 0;
+      }
+
+      if (current.isEmpty) {
+        current = line;
+      } else {
+        current = _joinWrapFragments(current, line);
+      }
+
+      if (nextLine.isNotEmpty &&
+          _isStandaloneHeading(
+            line,
+            lineIndex: lineIndexInParagraph,
+            nextLine: nextLine,
+          )) {
+        paragraphs.add(current);
+        current = '';
+        lineIndexInParagraph = 0;
+        continue;
+      }
+
+      lineIndexInParagraph++;
+    }
+
+    if (current.isNotEmpty) {
+      paragraphs.add(current);
+    }
+
+    return paragraphs.join('\n\n').trim();
   }
 
   static bool _isAsciiDigit(String ch) {
@@ -178,11 +358,34 @@ class TextChunker {
     return (complete: complete, tail: buf.toString().trim());
   }
 
-  /// 輸入新抵達的 OCR 區塊並回傳當下可送交 TTS 的分塊清單
+  TextChunk? _buildChunk(
+    List<_PendingSentence> slice, {
+    required bool isEndOfBlock,
+  }) {
+    final sentences = <String>[for (final item in slice) item.text];
+    final breaks = <int>{
+      for (int i = 0; i < slice.length; i++)
+        if (slice[i].breakAfter) i,
+    };
+    final combined = joinSentences(
+      sentences,
+      paragraphBreakAfterIndices: breaks,
+    );
+    if (combined.trim().isEmpty) return null;
+    return TextChunk(
+      sentences: sentences,
+      text: combined,
+      isEndOfBlock: isEndOfBlock,
+      paragraphBreakAfterIndices: breaks,
+    );
+  }
+
+  /// 輸入新抵達的文字區塊並回傳當下可送交 TTS 的分塊清單
   List<TextChunk> addBlocks(
     List<Map<String, dynamic>> newBlocks, {
     required bool isLast,
     String? skipContains,
+    ChunkingMode mode = ChunkingMode.cameraStream,
   }) {
     for (final block in newBlocks) {
       final rawText = (block['text'] as String?)?.trim() ?? '';
@@ -196,99 +399,164 @@ class TextChunker {
       final normalized = normalizeNewlines(rawText);
       if (normalized.isEmpty) continue;
 
-      if (isTitle) {
+      final segments = normalized.split('\n\n');
+      for (int sIdx = 0; sIdx < segments.length; sIdx++) {
+        final seg = segments[sIdx].trim();
+        if (seg.isEmpty) continue;
+        final bool isSegmentLast = sIdx == segments.length - 1;
+
+        if (isTitle) {
+          if (_carryOver.isNotEmpty) {
+            _pending.add(_makePending(_carryOver, breakAfter: true));
+            _carryOver = '';
+          }
+          _pending.add(_makePending(seg, breakAfter: true));
+          continue;
+        }
+
+        String working = seg;
+        if (_carryOver.isEmpty && _pending.isNotEmpty && !_pending.last.breakAfter) {
+          int attachCount = 0;
+          while (attachCount < working.length &&
+              _leadingAttachClosers.contains(working[attachCount])) {
+            attachCount++;
+          }
+          if (attachCount > 0) {
+            final prev = _pending.removeLast();
+            _pending.add(_makePending(
+              '${prev.text}${working.substring(0, attachCount)}',
+              breakAfter: prev.breakAfter,
+            ));
+            working = working.substring(attachCount).trimLeft();
+          }
+        }
+
+        if (working.isEmpty) {
+          if (!isSegmentLast && _pending.isNotEmpty) {
+            final prev = _pending.removeLast();
+            _pending.add((text: prev.text, breakAfter: true, weight: prev.weight));
+          }
+          continue;
+        }
         if (_carryOver.isNotEmpty) {
-          _pendingSentences.add(_carryOver);
+          working = _joinFragments(_carryOver, working);
           _carryOver = '';
         }
-        _pendingSentences.add(normalized);
-        continue;
-      }
 
-      String working = normalized;
-      if (_carryOver.isEmpty && _pendingSentences.isNotEmpty) {
-        int attachCount = 0;
-        while (attachCount < working.length &&
-            _leadingAttachClosers.contains(working[attachCount])) {
-          attachCount++;
+        final split = _splitIntoSentencesAndTail(working);
+        for (final sent in split.complete) {
+          _pending.add(_makePending(sent, breakAfter: false));
         }
-        if (attachCount > 0) {
-          _pendingSentences[_pendingSentences.length - 1] =
-              '${_pendingSentences.last}${working.substring(0, attachCount)}';
-          working = working.substring(attachCount).trimLeft();
+        _carryOver = split.tail;
+
+        // 區塊內非末段（\n\n 分隔）：強制 flush tail 並標記 breakAfter: true
+        if (!isSegmentLast) {
+          if (_carryOver.isNotEmpty) {
+            _pending.add(_makePending(_carryOver, breakAfter: true));
+            _carryOver = '';
+          } else if (split.complete.isNotEmpty) {
+            final lastItem = _pending.removeLast();
+            _pending.add((text: lastItem.text, breakAfter: true, weight: lastItem.weight));
+          }
         }
       }
-
-      if (working.isEmpty) continue;
-      if (_carryOver.isNotEmpty) {
-        working = _joinFragments(_carryOver, working);
-        _carryOver = '';
-      }
-
-      final split = _splitIntoSentencesAndTail(working);
-      _pendingSentences.addAll(split.complete);
-      _carryOver = split.tail;
     }
 
     if (isLast && _carryOver.isNotEmpty) {
-      _pendingSentences.add(_carryOver);
+      _pending.add(_makePending(_carryOver, breakAfter: false));
       _carryOver = '';
     }
 
-    if (_pendingSentences.isEmpty) {
+    if (_pending.isEmpty) {
       return const [];
     }
 
     final emitted = <TextChunk>[];
+    double remainingWeighted = mode == ChunkingMode.maxBatch
+        ? _pending.fold<double>(0.0, (sum, item) => sum + item.weight)
+        : 0.0;
 
-    while (_pendingSentences.isNotEmpty) {
-      final int totalPendingChars = _pendingSentences.fold<int>(0, (sum, s) => sum + s.length);
-
-      if (_emittedCount == 0) {
-        // 短頁對稱保護：<= 8 句 且 <= 260 字 → 整頁合併為 1 塊，省 TTS RPD
+    while (_pending.isNotEmpty) {
+      if (mode == ChunkingMode.maxBatch) {
+        if (!isLast &&
+            _pending.length < maxBatchMaxSentences &&
+            remainingWeighted < maxBatchMaxWeighted) {
+          break;
+        }
         if (isLast &&
-            _pendingSentences.length <= shortPageMaxSentences &&
-            totalPendingChars <= shortPageMaxChars) {
-          final all = List<String>.from(_pendingSentences);
-          _pendingSentences.clear();
-          final combined = joinSentences(all);
-          if (combined.trim().isNotEmpty) {
-            emitted.add(TextChunk(sentences: all, text: combined, isEndOfBlock: true));
+            _pending.length <= maxBatchTailAbsorbSentences &&
+            remainingWeighted <= maxBatchTailAbsorbWeighted) {
+          final all = List<_PendingSentence>.from(_pending);
+          _pending.clear();
+          remainingWeighted = 0.0;
+          final chunk = _buildChunk(all, isEndOfBlock: true);
+          if (chunk != null) {
+            emitted.add(chunk);
             _emittedCount++;
           }
           break;
         }
-
-        // 數學對稱快啟門檻：確定非短頁（>= 9 句 或 > 260 字）才搶先切出首塊
-        final bool shouldFastStart =
-            _pendingSentences.length > shortPageMaxSentences ||
-                totalPendingChars > shortPageMaxChars;
-
-        if (!shouldFastStart) break;
-
-        final int firstTier = _targetTierForEmitted(0);
-        final takeLimit = _pendingSentences.length < firstTier
-            ? _pendingSentences.length
-            : firstTier;
-        final actualTake = _countWithinChars(takeLimit, firstChunkMaxChars);
-        final chunkSentences = _pendingSentences.sublist(0, actualTake);
-        _pendingSentences.removeRange(0, actualTake);
-        final combined = joinSentences(chunkSentences);
-        if (combined.trim().isNotEmpty) {
-          emitted.add(TextChunk(
-            sentences: chunkSentences,
-            text: combined,
-            isEndOfBlock: isLast && _pendingSentences.isEmpty,
-          ));
+        final takeLimit = _pending.length < maxBatchMaxSentences
+            ? _pending.length
+            : maxBatchMaxSentences;
+        final actualTake = _countWithinWeighted(takeLimit, maxBatchMaxWeighted);
+        double sliceWeight = 0.0;
+        for (int k = 0; k < actualTake; k++) {
+          sliceWeight += _pending[k].weight;
+        }
+        final slice = _pending.sublist(0, actualTake);
+        _pending.removeRange(0, actualTake);
+        remainingWeighted -= sliceWeight;
+        final chunk = _buildChunk(slice, isEndOfBlock: isLast && _pending.isEmpty);
+        if (chunk != null) {
+          emitted.add(chunk);
           _emittedCount++;
         }
         continue;
       }
 
-      // 第二塊起：串流中依階梯句數 [30, 90...] 或 550 字提前切塊
+      final int totalPendingChars =
+          _pending.fold<int>(0, (sum, item) => sum + item.text.length);
+
+      if (_emittedCount == 0) {
+        // 短頁對稱保護：<= 10 句 且 <= 300 字 → 整頁合併為 1 塊，省 TTS RPD
+        if (isLast &&
+            _pending.length <= shortPageMaxSentences &&
+            totalPendingChars <= shortPageMaxChars) {
+          final all = List<_PendingSentence>.from(_pending);
+          _pending.clear();
+          final chunk = _buildChunk(all, isEndOfBlock: true);
+          if (chunk != null) {
+            emitted.add(chunk);
+            _emittedCount++;
+          }
+          break;
+        }
+
+        // 數學對稱快啟門檻：確定非短頁（>= 11 句 或 > 300 字）才搶先切出首塊
+        final bool shouldFastStart =
+            _pending.length > shortPageMaxSentences ||
+                totalPendingChars > shortPageMaxChars;
+
+        if (!shouldFastStart) break;
+
+        final int firstTier = _targetTierForEmitted(0);
+        final takeLimit = _pending.length < firstTier ? _pending.length : firstTier;
+        final actualTake = _countWithinChars(takeLimit, firstChunkMaxChars);
+        final slice = _pending.sublist(0, actualTake);
+        _pending.removeRange(0, actualTake);
+        final chunk = _buildChunk(slice, isEndOfBlock: isLast && _pending.isEmpty);
+        if (chunk != null) {
+          emitted.add(chunk);
+          _emittedCount++;
+        }
+        continue;
+      }
+
+      // 第二塊起：串流中依階梯句數 [30, 90...] 或 720 字提前切塊
       final int currentTier = _targetTierForEmitted(_emittedCount);
       if (!isLast &&
-          _pendingSentences.length < currentTier &&
+          _pending.length < currentTier &&
           totalPendingChars < midStreamFlushMinChars) {
         break;
       }
@@ -296,28 +564,24 @@ class TextChunker {
       // 50% 尾巴合併（上限 680 字防 TTS 逾時／TPM 爆表）；超出則依 600 字上限分塊
       final int tailAbsorbLimit = (currentTier * 1.5).round();
       if (isLast &&
-          _pendingSentences.length <= tailAbsorbLimit &&
+          _pending.length <= tailAbsorbLimit &&
           totalPendingChars <= tailAbsorbMaxChars) {
-        final all = List<String>.from(_pendingSentences);
-        _pendingSentences.clear();
-        final combined = joinSentences(all);
-        if (combined.trim().isNotEmpty) {
-          emitted.add(TextChunk(sentences: all, text: combined, isEndOfBlock: true));
+        final all = List<_PendingSentence>.from(_pending);
+        _pending.clear();
+        final chunk = _buildChunk(all, isEndOfBlock: true);
+        if (chunk != null) {
+          emitted.add(chunk);
           _emittedCount++;
         }
         break;
       }
 
-      final actualTake = _countWithinChars(_pendingSentences.length, normalChunkMaxChars);
-      final chunkSentences = _pendingSentences.sublist(0, actualTake);
-      _pendingSentences.removeRange(0, actualTake);
-      final combined = joinSentences(chunkSentences);
-      if (combined.trim().isNotEmpty) {
-        emitted.add(TextChunk(
-          sentences: chunkSentences,
-          text: combined,
-          isEndOfBlock: isLast && _pendingSentences.isEmpty,
-        ));
+      final actualTake = _countWithinChars(_pending.length, normalChunkMaxChars);
+      final slice = _pending.sublist(0, actualTake);
+      _pending.removeRange(0, actualTake);
+      final chunk = _buildChunk(slice, isEndOfBlock: isLast && _pending.isEmpty);
+      if (chunk != null) {
+        emitted.add(chunk);
         _emittedCount++;
       }
     }
@@ -329,9 +593,21 @@ class TextChunker {
     int charCount = 0;
     int actual = 0;
     for (int i = 0; i < takeLimit; i++) {
-      final len = _pendingSentences[i].length;
+      final len = _pending[i].text.length;
       if (charCount + len > maxChars && actual > 0) break;
       charCount += len;
+      actual++;
+    }
+    return actual > 0 ? actual : 1;
+  }
+
+  int _countWithinWeighted(int takeLimit, double maxWeighted) {
+    double weight = 0.0;
+    int actual = 0;
+    for (int i = 0; i < takeLimit; i++) {
+      final w = _pending[i].weight;
+      if (weight + w > maxWeighted && actual > 0) break;
+      weight += w;
       actual++;
     }
     return actual > 0 ? actual : 1;

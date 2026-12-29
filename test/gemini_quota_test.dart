@@ -681,7 +681,7 @@ void main() {
       );
       expect(p2Resp.statusCode, 200);
       expect(recordedTimeouts['gemini-3-flash-preview:MEDIUM'], const Duration(seconds: 25));
-      expect(recordedTimeouts['gemini-helium:LOW'], const Duration(seconds: 20));
+      expect(recordedTimeouts['gemini-helium:LOW'], const Duration(seconds: 14));
       expect(GeminiApiClient.debugIsModelPenalized('gemini-3-flash-preview', thinkingLevel: 'MEDIUM'), isTrue);
       expect(GeminiApiClient.debugIsModelPenalized('gemini-3-flash-preview', thinkingLevel: 'LOW'), isFalse);
 

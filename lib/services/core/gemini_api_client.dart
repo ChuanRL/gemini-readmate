@@ -1161,8 +1161,8 @@ class GeminiApiClient {
 
     final baseUrl = getBaseUrl();
     final CancelToken? requestCancelToken = cancelToken;
-    // 視覺模型預設 20 秒超時（MEDIUM 單次請求內自動放寬至 25 秒），TTS 語音合成保留 120 秒
-    final receiveTimeout = isTts ? const Duration(seconds: 120) : const Duration(seconds: 20);
+    // 視覺模型預設 14 秒超時（MEDIUM 單次請求內自動放寬至 25 秒），TTS 語音合成保留 120 秒
+    final receiveTimeout = isTts ? const Duration(seconds: 120) : const Duration(seconds: 14);
     final dio = debugDioFactory != null
         ? debugDioFactory!(onLog: safeLog, receiveTimeout: receiveTimeout)
         : createDio(onLog: safeLog, receiveTimeout: receiveTimeout);

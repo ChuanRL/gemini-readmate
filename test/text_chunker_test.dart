@@ -17,6 +17,37 @@ void main() {
         'hello world',
       );
     });
+
+    test('separates standalone headings without misclassifying decimals or wrapped prose', () {
+      expect(
+        TextChunker.normalizeNewlines('一、前言\n放射顯像術是現代醫學的重要工具。'),
+        '一、前言\n\n放射顯像術是現代醫學的重要工具。',
+      );
+      expect(
+        TextChunker.normalizeNewlines('大獅子和小蚊子\n一隻小蚊子，看見大獅子長得又肥又壯，心裡想著要去吸血。'),
+        '大獅子和小蚊子\n\n一隻小蚊子，看見大獅子長得又肥又壯，心裡想著要去吸血。',
+      );
+      expect(
+        TextChunker.normalizeNewlines('實驗說明如下\n6.14 實驗數據顯示結果穩定。'),
+        '實驗說明如下6.14 實驗數據顯示結果穩定。',
+      );
+      expect(
+        TextChunker.normalizeNewlines('小明走進森林，\n看見一隻會說話的大熊。'),
+        '小明走進森林，看見一隻會說話的大熊。',
+      );
+      expect(
+        TextChunker.normalizeNewlines('Short line\nAnother tiny line.'),
+        'Short line Another tiny line.',
+      );
+      expect(
+        TextChunker.normalizeNewlines('前段文字。\n（二）第二節\n第二節正文說明內容相當完整。'),
+        '前段文字。\n\n（二）第二節\n\n第二節正文說明內容相當完整。',
+      );
+      expect(
+        TextChunker.normalizeNewlines('前段文字。\n（二）第二節\n\n第二節正文說明內容相當完整。'),
+        '前段文字。\n\n（二）第二節\n\n第二節正文說明內容相當完整。',
+      );
+    });
   });
 
   group('TextChunker sentence splitting & carry-over', () {
@@ -100,18 +131,18 @@ void main() {
       expect(chunker.emittedCount, 1);
     });
 
-    test('fast start triggers at > 8 sentences or > 260 chars, and 50% tail merges within 45 sentences & 680 chars', () {
+    test('fast start triggers at > 10 sentences or > 300 chars, and 50% tail merges within 45 sentences & 680 chars', () {
       final chunker = TextChunker();
-      // 9 句共 90 字（<= 260 字，但 > 8 句）→ 確定非短頁，立即搶先切出 5 句首塊
-      final nineShort = List.generate(9, (i) => '第${i + 1}句簡短故事內容。').join('');
-      expect(nineShort.length, lessThanOrEqualTo(260));
+      // 11 句共 110 字（<= 300 字，但 > 10 句）→ 確定非短頁，立即搶先切出 5 句首塊
+      final elevenShort = List.generate(11, (i) => '第${i + 1}句簡短故事內容。').join('');
+      expect(elevenShort.length, lessThanOrEqualTo(300));
 
-      final early = chunker.addBlocks([{'text': nineShort}], isLast: false);
+      final early = chunker.addBlocks([{'text': elevenShort}], isLast: false);
       expect(early, hasLength(1));
       expect(early.first.sentences, hasLength(5));
 
-      // 剩餘 4 句 + 新增 41 句 = 45 句（剛好達 30 * 1.5 = 45 句 50% 尾巴合併上限，<= 680 字）
-      final moreSentences = List.generate(41, (i) => '續${i + 1}句很短的內容。').join('');
+      // 剩餘 6 句 + 新增 39 句 = 45 句（剛好達 30 * 1.5 = 45 句 50% 尾巴合併上限，<= 680 字）
+      final moreSentences = List.generate(39, (i) => '續${i + 1}句很短的內容。').join('');
       final rest = chunker.addBlocks([{'text': moreSentences}], isLast: true);
       expect(rest, hasLength(1));
       expect(rest.first.sentences, hasLength(45));
@@ -119,10 +150,10 @@ void main() {
       expect(chunker.emittedCount, 2);
     });
 
-    test('fast start triggers at > 260 chars even with <= 8 sentences, and > 680 chars splits safely at 600 chars', () {
+    test('fast start triggers at > 300 chars even with <= 10 sentences, and > 680 chars splits safely at 600 chars', () {
       final chunker = TextChunker();
-      final longTwo = '${'甲' * 140}。${'乙' * 140}。';
-      expect(longTwo.length, greaterThan(260));
+      final longTwo = '${'甲' * 160}。${'乙' * 160}。';
+      expect(longTwo.length, greaterThan(300));
 
       final early = chunker.addBlocks([{'text': longTwo}], isLast: false);
       expect(early, hasLength(1));
@@ -140,14 +171,14 @@ void main() {
     test('tier [5, 30, 90] merges 30 + 15 tail sentences into 1 chunk when within 680 chars', () {
       final chunker = TextChunker();
       final firstFive = List.generate(5, (i) => '開頭第${i + 1}句內容豐富且長度超過一般短句，讓人聽得很投入喔。').join('');
-      final filler = List.generate(4, (i) => '補齊句子${i + 1}。').join('');
-      // 讓首塊先行切出（共 9 句）
+      final filler = List.generate(6, (i) => '補齊句子${i + 1}。').join('');
+      // 讓首塊先行切出（共 11 句 > 10）
       final early = chunker.addBlocks([{'text': '$firstFive$filler'}], isLast: false);
       expect(early, hasLength(1));
       expect(early.first.sentences, hasLength(5));
 
-      // 第 2 階目標 30 句，再補 26 句共 30 句未滿 550 字 → 串流中達 30 句即切出第 2 塊
-      final mid = List.generate(26, (i) => '中段${i + 1}句。').join('');
+      // 第 2 階目標 30 句，再補 24 句共 30 句未滿 720 字 → 串流中達 30 句即切出第 2 塊
+      final mid = List.generate(24, (i) => '中段${i + 1}句。').join('');
       final midOut = chunker.addBlocks([{'text': mid}], isLast: false);
       expect(midOut, hasLength(1));
       expect(midOut.first.sentences, hasLength(30));
@@ -158,6 +189,133 @@ void main() {
       expect(tailOut, hasLength(1));
       expect(tailOut.first.sentences, hasLength(15));
       expect(chunker.emittedCount, 3);
+    });
+
+    test('short page <= 10 sentences & <= 300 chars stays 1 chunk even at isLast:false', () {
+      final chunker = TextChunker();
+      final tenSentences = List.generate(10, (i) => '第${i + 1}句短文。').join('');
+      expect(tenSentences.length, lessThanOrEqualTo(300));
+
+      expect(chunker.addBlocks([{'text': tenSentences}], isLast: false), isEmpty);
+      final done = chunker.addBlocks([], isLast: true);
+      expect(done, hasLength(1));
+      expect(done.first.sentences, hasLength(10));
+    });
+
+    test('794-char textbook with heading emits exactly 2 chunks and adds pause punctuation only in TTS text', () {
+      final chunker = TextChunker();
+      // Box 1（350 字含獨立標題）+ Box 2（444 字）= 794 字；Chunk 1 切出後餘 654 字（550 <= 654 <= 680 < 720）不應再拆成 3 塊
+      final box1Body =
+          '放射顯像術是臨床診斷非常重要且歷史悠久的基礎醫學影像檢查技術之一。' // 33
+          '早期設備需要較高劑量才能得到足夠對比度，現代數位偵測器已大幅降低曝露風險。' // 37
+          '操作人員必須熟悉管電壓與管電流設定，才能兼顧病患安全與診斷品質。' // 32
+          '在拍攝前應確認防護裝備穿戴妥當，並向受檢者清楚說明配合呼吸的步驟。' // 33
+          '若受檢者於曝光期間產生輕微移動，影像邊緣便可能出現模糊而影響醫師判讀。'; // 35 -> +4+1=175
+      final box1Tail = '甲' * 174;
+      final box1 = '一、前言\n$box1Body$box1Tail。'; // 4 + 1 + 170 + 174 + 1 = 350
+      final box2 = '${'乙' * 443}。'; // 444 -> 總長 794 字
+      expect(box1.length + box2.length, 794);
+
+      final out1 = chunker.addBlocks([{'text': box1}], isLast: false);
+      expect(out1, hasLength(1));
+      expect(out1.first.sentences.first, '一、前言');
+      expect(out1.first.paragraphBreakAfterIndices, contains(0));
+      expect(out1.first.text, startsWith('一、前言。\n\n放射顯像術'));
+      expect(out1.first.sentences.first, isNot(endsWith('。')));
+
+      // Box 2 抵達時剩餘 654 字（< midStreamFlushMinChars 720，但若維持舊版 550 門檻會誤拆 3 塊）必須等待 isLast:true
+      expect(chunker.addBlocks([{'text': box2}], isLast: false), isEmpty);
+      final out2 = chunker.addBlocks([], isLast: true);
+      expect(out2, hasLength(1));
+      expect(chunker.emittedCount, 2);
+    });
+
+    test('heading punctuation guard skips closing brackets and avoids cross-paragraph closer attachment', () {
+      final chunker = TextChunker();
+      final chunks = chunker.addBlocks([
+        {'text': '「前言。」\n\n」內文開始。'},
+      ], isLast: true);
+
+      expect(chunks, hasLength(1));
+      expect(chunks.first.sentences, ['「前言。」', '」內文開始。']);
+      expect(chunks.first.text, '「前言。」\n\n」內文開始。');
+      expect(chunks.first.text, isNot(contains('。」。')));
+
+      final titleChunker = TextChunker();
+      final titleChunks = titleChunker.addBlocks([
+        {'block_type': 'TITLE', 'text': '第一章'},
+        {'text': '」不會黏到標題尾端。'},
+      ], isLast: true);
+      expect(titleChunks.first.sentences.first, '第一章');
+      expect(titleChunks.first.sentences[1], '」不會黏到標題尾端。');
+      expect(titleChunks.first.text, '第一章。\n\n」不會黏到標題尾端。');
+    });
+
+    test('ChunkingMode.maxBatch skips fast start, packs English ~1700 chars, absorbs <=45/720 tail, and handles oversized sentence', () {
+      // 1. 跳過 5 句快啟，中文滿 30 句才切
+      final zhBatch = TextChunker();
+      final nine = List.generate(9, (i) => '分享第${i + 1}句。').join('');
+      expect(
+        zhBatch.addBlocks([{'text': nine}], isLast: false, mode: ChunkingMode.maxBatch),
+        isEmpty,
+      );
+      final twentyOne = List.generate(21, (i) => '後段${i + 1}句。').join('');
+      final first30 = zhBatch.addBlocks(
+        [{'text': twentyOne}],
+        isLast: false,
+        mode: ChunkingMode.maxBatch,
+      );
+      expect(first30, hasLength(1));
+      expect(first30.first.sentences, hasLength(30));
+
+      // 2. 英文長文依 0.35 權重單塊可容納 ~1700 字元
+      final enSentence = '${'word ' * 16}end.'; // 84 chars * 0.35 ~= 29.4 weighted
+      final en20 = List.generate(20, (_) => enSentence).join(' ');
+      expect(en20.length, greaterThan(1650));
+      expect(TextChunker.weightedSpeechLength(en20), lessThanOrEqualTo(600.0));
+      final enBatch = TextChunker();
+      final enChunks = enBatch.addBlocks(
+        [{'text': en20}],
+        isLast: true,
+        mode: ChunkingMode.maxBatch,
+      );
+      expect(enChunks, hasLength(1));
+      expect(enChunks.first.text.length, greaterThan(1650));
+
+      // 3. 42 句 / <= 720 加權單位整包吸收不拆尾巴
+      final tailBatch = TextChunker();
+      final fortyTwo = List.generate(42, (i) => '短句${i + 1}內容很簡潔。').join('');
+      expect(TextChunker.weightedSpeechLength(fortyTwo), lessThanOrEqualTo(720.0));
+      final absorbed = tailBatch.addBlocks(
+        [{'text': fortyTwo}],
+        isLast: true,
+        mode: ChunkingMode.maxBatch,
+      );
+      expect(absorbed, hasLength(1));
+      expect(absorbed.first.sentences, hasLength(42));
+
+      // 4. 超過 600 加權單位單句不死循環，且 > 45 句收尾仍遵守 30 句上限
+      final hugeBatch = TextChunker();
+      final oversized = '${'長' * 650}。';
+      expect(TextChunker.weightedSpeechLength(oversized), greaterThan(600.0));
+      final overOut = hugeBatch.addBlocks(
+        [{'text': oversized}],
+        isLast: true,
+        mode: ChunkingMode.maxBatch,
+      );
+      expect(overOut, hasLength(1));
+      expect(overOut.first.sentences, [oversized]);
+
+      final splitTailBatch = TextChunker();
+      final fortySix = List.generate(46, (i) => '短${i + 1}。').join('');
+      final splitOut = splitTailBatch.addBlocks(
+        [{'text': fortySix}],
+        isLast: true,
+        mode: ChunkingMode.maxBatch,
+      );
+      expect(splitOut, hasLength(2));
+      expect(splitOut[0].sentences, hasLength(30));
+      expect(splitOut[1].sentences, hasLength(16));
     });
 
     test('does not loop infinitely when a single sentence exceeds 180 chars', () {
