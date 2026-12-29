@@ -283,11 +283,44 @@ jobs:
       - name: Install Dependencies
         run: flutter pub get
 
+      - name: Print Key Dependency Versions
+        run: |
+          python3 - << 'EOF'
+          targets = [
+              "image", "archive", "html", "charset", "chinese_codec",
+              "xml", "pdfrx", "pdfrx_engine", "pdfium_flutter", "pdfium_dart",
+          ]
+          versions = {}
+          in_packages = False
+          current = None
+          with open("pubspec.lock", "r", encoding="utf-8") as f:
+              for raw in f:
+                  line = raw.rstrip("\r\n")
+                  if line.startswith("packages:"):
+                      in_packages = True
+                      continue
+                  if not in_packages:
+                      continue
+                  if line and not line.startswith(" "):
+                      break
+                  if line.startswith("  ") and not line.startswith("    ") and line.endswith(":"):
+                      current = line.strip()[:-1]
+                  elif current and line.startswith("    version:"):
+                      versions[current] = line.split(":", 1)[1].strip().strip('"').strip("'")
+          for name in targets:
+              print(f"{name}: {versions.get(name, 'MISSING')}")
+          EOF
+
       - name: Generate Localizations
         run: flutter gen-l10n
 
       - name: Analyze Code
         run: flutter analyze --no-fatal-infos --no-fatal-warnings
+
+      - name: Install Native Assets Build Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang build-essential
 
       - name: Run Unit Tests
         run: flutter test
