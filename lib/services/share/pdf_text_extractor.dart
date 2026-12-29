@@ -15,12 +15,12 @@ class PdfrxTextExtractor implements PdfTextExtractor {
   static Future<void>? _initFuture;
 
   static Future<void> _ensureInitialized() {
-    return _initFuture ??= pdfrxFlutterInitialize(
-      dismissPdfiumWasmWarnings: true,
-    ).catchError((Object error, StackTrace stackTrace) {
-      _initFuture = null;
-      Error.throwWithStackTrace(error, stackTrace);
-    });
+    return _initFuture ??= pdfrxFlutterInitialize().catchError(
+      (Object error, StackTrace stackTrace) {
+        _initFuture = null;
+        Error.throwWithStackTrace(error, stackTrace);
+      },
+    );
   }
 
   @override

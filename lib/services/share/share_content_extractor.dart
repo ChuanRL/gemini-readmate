@@ -3,7 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
-import 'package:charset/charset.dart';
+import 'package:charset/charset.dart' hide gbk;
 import 'package:chinese_codec/chinese_codec.dart';
 import 'package:dio/dio.dart';
 import 'package:html/dom.dart' as dom;
@@ -92,16 +92,14 @@ typedef DnsLookupFn = Future<List<InternetAddress>> Function(String host);
 class ShareContentExtractor {
   ShareContentExtractor({
     Dio? dio,
-    PdfTextExtractor? pdfExtractor,
-    DnsLookupFn? dnsLookup,
+    this._pdfExtractor,
+    this._dnsLookup,
     this.defaultMaxChars = defaultMaxCharsLimit,
     this.maxFileBytes = defaultMaxFileBytes,
     this.maxHtmlBytes = defaultMaxHtmlBytes,
     this.maxDocumentXmlBytes = defaultMaxDocumentXmlBytes,
     this.maxRedirects = defaultMaxRedirects,
-  })  : _dio = dio ?? Dio(),
-        _pdfExtractor = pdfExtractor,
-        _dnsLookup = dnsLookup;
+  }) : _dio = dio ?? Dio();
 
   static const int defaultMaxCharsLimit = 12000;
   static const int defaultMaxFileBytes = 25 * 1024 * 1024;
