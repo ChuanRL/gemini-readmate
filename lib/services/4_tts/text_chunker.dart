@@ -63,6 +63,7 @@ class TextChunker {
   static final RegExp _structuredHeadingPrefix = RegExp(
     r'^(?:[一二三四五六七八九十百千]+[、．.]|[（(][一二三四五六七八九十0-9]+[）)]|第[一二三四五六七八九十百千0-9]+[章節回課篇單元大隊部條]|(?!\d+[．.]\d)\d+[、．.]\s*\S|(?:Chapter|Section|Part|Unit)\s+\S)',
   );
+  static final RegExp _decimalStart = RegExp(r'^\d+[．.]\d');
 
   static const Set<String> _terminalPuncts = {'。', '！', '？', '.', '!', '?', '．', '｡'};
   static const Set<String> _closingBrackets = {'」', '』', '”', '’', '"', "'", '）', ')'};
@@ -137,11 +138,11 @@ class TextChunker {
     if (_hasStructuredHeadingPrefix(line)) return true;
 
     // 規則 (b)：區塊第 1 行極短文字，且緊接之下一行顯著更長（如繪本書名接長內文）
-    // 加上最小下一行長度下限，避免誤將「過低則無\n法得到正確讀數。」等短折行判為標題
-    if (lineIndex == 0) {
+    // 加上最小下一行長度下限與小數點開頭防護，避免誤將「過低則無\n法得到正確讀數。」或「實驗說明如下\n6.14 ...」判為標題
+    if (lineIndex == 0 && !_decimalStart.hasMatch(nextLine)) {
       final bool pureLatin = _isPureLatinLine(line);
       final int maxTitleLen = pureLatin ? 40 : 20;
-      final int minRatioNextLen = pureLatin ? 30 : 15;
+      final int minRatioNextLen = pureLatin ? 30 : 20;
       final int absNextMin = pureLatin ? 45 : 25;
       if (line.length <= maxTitleLen &&
           ((nextLine.length >= line.length * 1.5 && nextLine.length >= minRatioNextLen) ||

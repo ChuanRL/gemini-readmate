@@ -32,6 +32,10 @@ void main() {
         '實驗說明如下6.14 實驗數據顯示結果穩定。',
       );
       expect(
+        TextChunker.normalizeNewlines('實驗說明如下\n6.14 實驗數據顯示結果相當穩定且再現性極高，符合預期標準。'),
+        '實驗說明如下6.14 實驗數據顯示結果相當穩定且再現性極高，符合預期標準。',
+      );
+      expect(
         TextChunker.normalizeNewlines('小明走進森林，\n看見一隻會說話的大熊。'),
         '小明走進森林，看見一隻會說話的大熊。',
       );
@@ -150,7 +154,7 @@ void main() {
       expect(chunker.emittedCount, 2);
     });
 
-    test('fast start triggers at > 300 chars even with <= 10 sentences, and > 680 chars splits safely at 600 chars', () {
+    test('fast start triggers at > 300 chars even with <= 10 sentences, keeps non-final <= 600 and absorbs final tail <= 680', () {
       final chunker = TextChunker();
       final longTwo = '${'甲' * 160}。${'乙' * 160}。';
       expect(longTwo.length, greaterThan(300));
@@ -162,10 +166,26 @@ void main() {
       final hugeTail = List.generate(35, (i) => '超長尾段第${i + 1}句描述著遙遠國度裡各種不可思議的奇妙冒險旅程。').join('');
       expect(hugeTail.length, greaterThan(680));
       final tailChunks = chunker.addBlocks([{'text': hugeTail}], isLast: true);
-      expect(tailChunks.length, greaterThanOrEqualTo(2));
-      for (final c in tailChunks) {
-        expect(c.text.length, lessThanOrEqualTo(600));
+      expect(tailChunks, hasLength(2));
+      for (int i = 0; i < tailChunks.length - 1; i++) {
+        expect(tailChunks[i].text.length, lessThanOrEqualTo(600));
       }
+      expect(tailChunks.last.text.length, 630);
+      expect(tailChunks.last.text.length, lessThanOrEqualTo(680));
+
+      // 首塊已切出後（emittedCount >= 1），isLast:true 且剩餘 > 680 字時仍必須安全切開且非末塊 <= 600 字
+      final overflowChunker = TextChunker();
+      final firstWave = '${'丙' * 160}。${'丁' * 160}。';
+      expect(overflowChunker.addBlocks([{'text': firstWave}], isLast: false), hasLength(1));
+      expect(overflowChunker.emittedCount, 1);
+      final twentyFiveBy30 = List.generate(25, (_) => '${'戊' * 29}。').join('');
+      expect(twentyFiveBy30.length, 750);
+      final overflowOut = overflowChunker.addBlocks([{'text': twentyFiveBy30}], isLast: true);
+      expect(overflowOut.length, greaterThanOrEqualTo(2));
+      for (int i = 0; i < overflowOut.length - 1; i++) {
+        expect(overflowOut[i].text.length, lessThanOrEqualTo(600));
+      }
+      expect(overflowOut.last.text.length, lessThanOrEqualTo(680));
     });
 
     test('tier [5, 30, 90] merges 30 + 15 tail sentences into 1 chunk when within 680 chars', () {
