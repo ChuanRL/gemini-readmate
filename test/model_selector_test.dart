@@ -30,7 +30,7 @@ void main() {
   });
 
   group('ModelSelectorService vision selection', () {
-    test('prunes <3.0, latest, deprecated routed aliases, and GA-covered previews to 9 clean buckets', () {
+    test('prunes vision <3.0/latest/deprecated/GA-covered previews and orders >=2.5 TTS fallback descending', () {
       final rawModels = [
         _model('models/gemini-helium'),
         _model('models/gemini-4-hydrogen'),
@@ -70,8 +70,13 @@ void main() {
         'gemini-3.5-flash-lite',
         'gemini-3.1-flash-lite',
       ]);
-      expect(tts, hasLength(2));
-      expect(tts, containsAll(['gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts']));
+      expect(tts, [
+        'gemini-3.8-flash-tts',
+        'gemini-3.8-flash-lite-tts',
+        'gemini-3.1-flash-tts-preview',
+        'gemini-2.5-flash-tts',
+        'gemini-2.5-flash-preview-tts',
+      ]);
     });
 
     test('includes gemini-helium and gemini-4-hydrogen, filters GA-covered previews and excludes gemini-4-helium', () {
