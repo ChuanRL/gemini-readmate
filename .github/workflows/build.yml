@@ -222,12 +222,15 @@ jobs:
           keyAlias=${ANDROID_KEY_ALIAS}
           storeFile=upload-keystore.jks
           EOF
+            if ! grep -q 'import java.util.Properties' android/app/build.gradle.kts; then
+              sed -i '1i import java.util.Properties' android/app/build.gradle.kts
+            fi
             cat << 'EOF' >> android/app/build.gradle.kts
 
-          val keystoreProperties = java.util.Properties()
+          val keystoreProperties = Properties()
           val keystorePropertiesFile = rootProject.file("key.properties")
           if (keystorePropertiesFile.exists()) {
-              java.io.FileInputStream(keystorePropertiesFile).use { keystoreProperties.load(it) }
+              keystorePropertiesFile.inputStream().use { keystoreProperties.load(it) }
           }
 
           android {
