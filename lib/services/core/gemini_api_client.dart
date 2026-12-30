@@ -315,7 +315,7 @@ class GeminiApiClient {
 
   static Dio createDio({
     void Function(String)? onLog,
-    Duration receiveTimeout = const Duration(seconds: 120),
+    Duration receiveTimeout = const Duration(seconds: 180),
   }) {
     final safeLog = _wrapRedactedLog(onLog);
     final dio = Dio(BaseOptions(
@@ -505,7 +505,14 @@ class GeminiApiClient {
       return selected;
     } catch (e) {
       if (_isCancelException(e)) rethrow;
-      const fallback = ['gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts'];
+      const fallback = [
+        'gemini-3.8-flash-tts',
+        'gemini-3.8-flash-lite-tts',
+        'gemini-3.1-flash-tts',
+        'gemini-3.1-flash-tts-preview',
+        'gemini-2.5-flash-tts',
+        'gemini-2.5-flash-preview-tts',
+      ];
       if (generation == _modelCacheGeneration) {
         _cachedTtsModel = List<String>.from(fallback);
       }
@@ -1161,8 +1168,8 @@ class GeminiApiClient {
 
     final baseUrl = getBaseUrl();
     final CancelToken? requestCancelToken = cancelToken;
-    // 視覺模型預設 14 秒超時（MEDIUM 單次請求內自動放寬至 25 秒），TTS 語音合成保留 120 秒
-    final receiveTimeout = isTts ? const Duration(seconds: 120) : const Duration(seconds: 14);
+    // 視覺模型預設 14 秒超時（MEDIUM 單次請求內自動放寬至 25 秒），TTS 語音合成放寬至 180 秒
+    final receiveTimeout = isTts ? const Duration(seconds: 180) : const Duration(seconds: 14);
     final dio = debugDioFactory != null
         ? debugDioFactory!(onLog: safeLog, receiveTimeout: receiveTimeout)
         : createDio(onLog: safeLog, receiveTimeout: receiveTimeout);

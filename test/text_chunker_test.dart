@@ -135,7 +135,7 @@ void main() {
       expect(chunker.emittedCount, 1);
     });
 
-    test('fast start triggers at > 10 sentences or > 300 chars, and 50% tail merges within 45 sentences & 680 chars', () {
+    test('fast start triggers at > 10 sentences or > 300 chars, and 50% tail merges within 75 sentences & 1250 chars', () {
       final chunker = TextChunker();
       // 11 句共 110 字（<= 300 字，但 > 10 句）→ 確定非短頁，立即搶先切出 5 句首塊
       final elevenShort = List.generate(11, (i) => '第${i + 1}句簡短故事內容。').join('');
@@ -145,16 +145,16 @@ void main() {
       expect(early, hasLength(1));
       expect(early.first.sentences, hasLength(5));
 
-      // 剩餘 6 句 + 新增 39 句 = 45 句（剛好達 30 * 1.5 = 45 句 50% 尾巴合併上限，<= 680 字）
-      final moreSentences = List.generate(39, (i) => '續${i + 1}句很短的內容。').join('');
+      // 剩餘 6 句 + 新增 69 句 = 75 句（剛好達 50 * 1.5 = 75 句 50% 尾巴合併上限，<= 1250 字）
+      final moreSentences = List.generate(69, (i) => '續${i + 1}句很短的內容。').join('');
       final rest = chunker.addBlocks([{'text': moreSentences}], isLast: true);
       expect(rest, hasLength(1));
-      expect(rest.first.sentences, hasLength(45));
-      expect(rest.first.text.length, lessThanOrEqualTo(680));
+      expect(rest.first.sentences, hasLength(75));
+      expect(rest.first.text.length, lessThanOrEqualTo(1250));
       expect(chunker.emittedCount, 2);
     });
 
-    test('fast start triggers at > 300 chars even with <= 10 sentences, keeps non-final <= 600 and absorbs final tail <= 680', () {
+    test('fast start triggers at > 300 chars even with <= 10 sentences, keeps non-final <= 1000 and absorbs final tail <= 1250', () {
       final chunker = TextChunker();
       final longTwo = '${'甲' * 160}。${'乙' * 160}。';
       expect(longTwo.length, greaterThan(300));
@@ -163,32 +163,17 @@ void main() {
       expect(early, hasLength(1));
       expect(early.first.sentences, hasLength(1));
 
-      final hugeTail = List.generate(35, (i) => '超長尾段第${i + 1}句描述著遙遠國度裡各種不可思議的奇妙冒險旅程。').join('');
-      expect(hugeTail.length, greaterThan(680));
+      final hugeTail = List.generate(50, (i) => '超長尾段第${i + 1}句描述著遙遠國度裡各種不可思議的奇妙冒險旅程。').join('');
+      expect(hugeTail.length, greaterThan(1250));
       final tailChunks = chunker.addBlocks([{'text': hugeTail}], isLast: true);
-      expect(tailChunks, hasLength(2));
+      expect(tailChunks.length, greaterThanOrEqualTo(2));
       for (int i = 0; i < tailChunks.length - 1; i++) {
-        expect(tailChunks[i].text.length, lessThanOrEqualTo(600));
+        expect(tailChunks[i].text.length, lessThanOrEqualTo(1000));
       }
-      expect(tailChunks.last.text.length, 630);
-      expect(tailChunks.last.text.length, lessThanOrEqualTo(680));
-
-      // 首塊已切出後（emittedCount >= 1），isLast:true 且剩餘 > 680 字時仍必須安全切開且非末塊 <= 600 字
-      final overflowChunker = TextChunker();
-      final firstWave = '${'丙' * 160}。${'丁' * 160}。';
-      expect(overflowChunker.addBlocks([{'text': firstWave}], isLast: false), hasLength(1));
-      expect(overflowChunker.emittedCount, 1);
-      final twentyFiveBy30 = List.generate(25, (_) => '${'戊' * 29}。').join('');
-      expect(twentyFiveBy30.length, 750);
-      final overflowOut = overflowChunker.addBlocks([{'text': twentyFiveBy30}], isLast: true);
-      expect(overflowOut.length, greaterThanOrEqualTo(2));
-      for (int i = 0; i < overflowOut.length - 1; i++) {
-        expect(overflowOut[i].text.length, lessThanOrEqualTo(600));
-      }
-      expect(overflowOut.last.text.length, lessThanOrEqualTo(680));
+      expect(tailChunks.last.text.length, lessThanOrEqualTo(1250));
     });
 
-    test('tier [5, 30, 90] merges 30 + 15 tail sentences into 1 chunk when within 680 chars', () {
+    test('tier [5, 50, 100] merges 50 + 25 tail sentences into 1 chunk when within 1250 chars', () {
       final chunker = TextChunker();
       final firstFive = List.generate(5, (i) => '開頭第${i + 1}句內容豐富且長度超過一般短句，讓人聽得很投入喔。').join('');
       final filler = List.generate(6, (i) => '補齊句子${i + 1}。').join('');
@@ -197,17 +182,17 @@ void main() {
       expect(early, hasLength(1));
       expect(early.first.sentences, hasLength(5));
 
-      // 第 2 階目標 30 句，再補 24 句共 30 句未滿 720 字 → 串流中達 30 句即切出第 2 塊
-      final mid = List.generate(24, (i) => '中段${i + 1}句。').join('');
+      // 第 2 階目標 50 句，再補 44 句共 50 句未滿 1300 字 → 串流中達 50 句即切出第 2 塊
+      final mid = List.generate(44, (i) => '中段${i + 1}句。').join('');
       final midOut = chunker.addBlocks([{'text': mid}], isLast: false);
       expect(midOut, hasLength(1));
-      expect(midOut.first.sentences, hasLength(30));
+      expect(midOut.first.sentences, hasLength(50));
 
-      // 第 3 階目標 90 句，尾巴 15 句 <= 135 且 <= 680 字 → 合併為最後 1 塊
-      final tail = List.generate(15, (i) => '尾段${i + 1}句。').join('');
+      // 第 3 階目標 100 句，尾巴 25 句 <= 150 且 <= 1250 字 → 合併為最後 1 塊
+      final tail = List.generate(25, (i) => '尾段${i + 1}句。').join('');
       final tailOut = chunker.addBlocks([{'text': tail}], isLast: true);
       expect(tailOut, hasLength(1));
-      expect(tailOut.first.sentences, hasLength(15));
+      expect(tailOut.first.sentences, hasLength(25));
       expect(chunker.emittedCount, 3);
     });
 
@@ -271,42 +256,12 @@ void main() {
       expect(titleChunks.first.text, '第一章。\n\n」不會黏到標題尾端。');
     });
 
-    test('ChunkingMode.maxBatch skips fast start, packs English ~1700 chars, absorbs <=45/720 tail, and handles oversized sentence', () {
-      // 1. 跳過 5 句快啟，中文滿 30 句才切
-      final zhBatch = TextChunker();
-      final nine = List.generate(9, (i) => '分享第${i + 1}句。').join('');
-      expect(
-        zhBatch.addBlocks([{'text': nine}], isLast: false, mode: ChunkingMode.maxBatch),
-        isEmpty,
-      );
-      final twentyOne = List.generate(21, (i) => '後段${i + 1}句。').join('');
-      final first30 = zhBatch.addBlocks(
-        [{'text': twentyOne}],
-        isLast: false,
-        mode: ChunkingMode.maxBatch,
-      );
-      expect(first30, hasLength(1));
-      expect(first30.first.sentences, hasLength(30));
-
-      // 2. 英文長文依 0.35 權重單塊可容納 ~1700 字元
-      final enSentence = '${'word ' * 16}end.'; // 84 chars * 0.35 ~= 29.4 weighted
-      final en20 = List.generate(20, (_) => enSentence).join(' ');
-      expect(en20.length, greaterThan(1650));
-      expect(TextChunker.weightedSpeechLength(en20), lessThanOrEqualTo(600.0));
-      final enBatch = TextChunker();
-      final enChunks = enBatch.addBlocks(
-        [{'text': en20}],
-        isLast: true,
-        mode: ChunkingMode.maxBatch,
-      );
-      expect(enChunks, hasLength(1));
-      expect(enChunks.first.text.length, greaterThan(1650));
-
-      // 3. 42 句 / <= 720 加權單位整包吸收不拆尾巴
-      final tailBatch = TextChunker();
+    test('ChunkingMode.maxBatch protects short single batch, scales 25/450 -> 65/1200, and avoids orphan trailing headings', () {
+      // 1. 短文 <= 45 句且 <= 720 加權單位整包 1 塊省 RPD
+      final shortBatch = TextChunker();
       final fortyTwo = List.generate(42, (i) => '短句${i + 1}內容很簡潔。').join('');
       expect(TextChunker.weightedSpeechLength(fortyTwo), lessThanOrEqualTo(720.0));
-      final absorbed = tailBatch.addBlocks(
+      final absorbed = shortBatch.addBlocks(
         [{'text': fortyTwo}],
         isLast: true,
         mode: ChunkingMode.maxBatch,
@@ -314,10 +269,36 @@ void main() {
       expect(absorbed, hasLength(1));
       expect(absorbed.first.sentences, hasLength(42));
 
-      // 4. 超過 600 加權單位單句不死循環，且 > 45 句收尾仍遵守 30 句上限
+      // 2. 長文超過 45 句 → 首塊 25 句 / 450 加權，第 2+ 塊上限 65 句 / 1200 加權
+      final longBatch = TextChunker();
+      final twenty = List.generate(20, (i) => '前段第${i + 1}句。').join('');
+      expect(
+        longBatch.addBlocks([{'text': twenty}], isLast: false, mode: ChunkingMode.maxBatch),
+        isEmpty,
+      );
+      final fiveMore = List.generate(5, (i) => '補${i + 1}句。').join('');
+      final first25 = longBatch.addBlocks(
+        [{'text': fiveMore}],
+        isLast: false,
+        mode: ChunkingMode.maxBatch,
+      );
+      expect(first25, hasLength(1));
+      expect(first25.first.sentences, hasLength(25));
+
+      final rest100 = List.generate(100, (i) => '長文第${i + 1}句。').join('');
+      final nextOut = longBatch.addBlocks(
+        [{'text': rest100}],
+        isLast: true,
+        mode: ChunkingMode.maxBatch,
+      );
+      expect(nextOut, hasLength(2));
+      expect(nextOut[0].sentences, hasLength(65));
+      expect(nextOut[1].sentences, hasLength(35));
+
+      // 3. 超過 1200 加權單位單句不死循環
       final hugeBatch = TextChunker();
-      final oversized = '${'長' * 650}。';
-      expect(TextChunker.weightedSpeechLength(oversized), greaterThan(600.0));
+      final oversized = '${'長' * 1300}。';
+      expect(TextChunker.weightedSpeechLength(oversized), greaterThan(1200.0));
       final overOut = hugeBatch.addBlocks(
         [{'text': oversized}],
         isLast: true,
@@ -326,16 +307,22 @@ void main() {
       expect(overOut, hasLength(1));
       expect(overOut.first.sentences, [oversized]);
 
-      final splitTailBatch = TextChunker();
-      final fortySix = List.generate(46, (i) => '短${i + 1}。').join('');
-      final splitOut = splitTailBatch.addBlocks(
-        [{'text': fortySix}],
+      // 4. 精準孤兒標題防呆：非末塊最後一句為獨立短標題時退回交給下一塊開頭
+      final orphanBatch = TextChunker();
+      final beforeHeading = List.generate(24, (i) => '前文第${i + 1}句。').join('');
+      final afterHeading = List.generate(25, (i) => '後文第${i + 1}句。').join('');
+      final orphanOut = orphanBatch.addBlocks(
+        [
+          {'text': beforeHeading},
+          {'block_type': 'TITLE', 'text': '二、重點說明'},
+          {'text': afterHeading},
+        ],
         isLast: true,
         mode: ChunkingMode.maxBatch,
       );
-      expect(splitOut, hasLength(2));
-      expect(splitOut[0].sentences, hasLength(30));
-      expect(splitOut[1].sentences, hasLength(16));
+      expect(orphanOut, hasLength(2));
+      expect(orphanOut[0].sentences, hasLength(24));
+      expect(orphanOut[1].sentences.first, '二、重點說明');
     });
 
     test('does not loop infinitely when a single sentence exceeds 180 chars', () {

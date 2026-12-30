@@ -23,24 +23,28 @@ class TextChunk {
 }
 
 /// 純 Dart 分句、跨塊半句銜接（Carry-Over）、標題停頓分離與動態分塊引擎：
-/// - cameraStream：句數主導階梯 [5, 30, 90] 搭配尾巴合併百分比
+/// - cameraStream：句數主導階梯 [5, 50, 100] 搭配尾巴合併百分比
 ///   * 短頁對稱保護（<= 10 句 且 <= 300 字）整頁合併為 1 塊
 ///   * 長頁快啟（>= 11 句 或 > 300 字）先吐出首塊（最多 5 句、上限 260 字）
-///   * 串流中滿當前階梯或 >= 720 字才提前切塊（嚴格大於 680 尾巴吸收上限）
-///   * 收尾尾巴（<= currentTier * 1.5 且 <= 680 字）合併為最後 1 塊，超額依 600 字上限防爆
-/// - maxBatch：跳過快啟，每塊上限 30 句 / 600 加權單位（尾巴 <= 45 句且 <= 720 加權單位整包吸收）
+///   * 串流中滿當前階梯或 >= 1300 字才提前切塊（嚴格大於 1250 尾巴吸收上限）
+///   * 收尾尾巴（<= currentTier * 1.5 且 <= 1250 字）合併為最後 1 塊，超額依 1000 字上限防爆
+/// - maxBatch：短文 <= 45 句且 <= 720 加權單位整包 1 塊；長文首塊 25 句 / 450 加權，第 2+ 塊 65 句 / 1200 加權（尾巴 <= 98 句且 <= 1350 加權整包吸收）
 class TextChunker {
-  static const List<int> _sentenceTiers = [5, 30, 90];
+  static const List<int> _sentenceTiers = [5, 50, 100];
   static const int shortPageMaxSentences = 10;
   static const int shortPageMaxChars = 300;
   static const int firstChunkMaxChars = 260;
-  static const int midStreamFlushMinChars = 720;
-  static const int normalChunkMaxChars = 600;
-  static const int tailAbsorbMaxChars = 680;
-  static const int maxBatchMaxSentences = 30;
-  static const double maxBatchMaxWeighted = 600.0;
-  static const int maxBatchTailAbsorbSentences = 45;
-  static const double maxBatchTailAbsorbWeighted = 720.0;
+  static const int midStreamFlushMinChars = 1300;
+  static const int normalChunkMaxChars = 1000;
+  static const int tailAbsorbMaxChars = 1250;
+  static const int maxBatchShortSingleMaxSentences = 45;
+  static const double maxBatchShortSingleMaxWeighted = 720.0;
+  static const int maxBatchFirstMaxSentences = 25;
+  static const double maxBatchFirstMaxWeighted = 450.0;
+  static const int maxBatchNextMaxSentences = 65;
+  static const double maxBatchNextMaxWeighted = 1200.0;
+  static const int maxBatchTailAbsorbSentences = 98;
+  static const double maxBatchTailAbsorbWeighted = 1350.0;
 
   static int _targetTierForEmitted(int emittedCount) {
     final idx = emittedCount < _sentenceTiers.length
@@ -479,12 +483,35 @@ class TextChunker {
 
     while (_pending.isNotEmpty) {
       if (mode == ChunkingMode.maxBatch) {
+        final bool isFirstBatch = _emittedCount == 0;
+        final int targetMaxSents =
+            isFirstBatch ? maxBatchFirstMaxSentences : maxBatchNextMaxSentences;
+        final double targetMaxWeight =
+            isFirstBatch ? maxBatchFirstMaxWeighted : maxBatchNextMaxWeighted;
+
         if (!isLast &&
-            _pending.length < maxBatchMaxSentences &&
-            remainingWeighted < maxBatchMaxWeighted) {
+            _pending.length < targetMaxSents &&
+            remainingWeighted < targetMaxWeight) {
           break;
         }
+        // 短文單塊保護：首塊且 <= 45 句 / 720 加權單位整包出 1 塊省 RPD
         if (isLast &&
+            isFirstBatch &&
+            _pending.length <= maxBatchShortSingleMaxSentences &&
+            remainingWeighted <= maxBatchShortSingleMaxWeighted) {
+          final all = List<_PendingSentence>.from(_pending);
+          _pending.clear();
+          remainingWeighted = 0.0;
+          final chunk = _buildChunk(all, isEndOfBlock: true);
+          if (chunk != null) {
+            emitted.add(chunk);
+            _emittedCount++;
+          }
+          break;
+        }
+        // 第 2+ 塊收尾尾巴吸收（<= 98 句 且 <= 1350 加權單位）
+        if (isLast &&
+            !isFirstBatch &&
             _pending.length <= maxBatchTailAbsorbSentences &&
             remainingWeighted <= maxBatchTailAbsorbWeighted) {
           final all = List<_PendingSentence>.from(_pending);
@@ -497,10 +524,10 @@ class TextChunker {
           }
           break;
         }
-        final takeLimit = _pending.length < maxBatchMaxSentences
-            ? _pending.length
-            : maxBatchMaxSentences;
-        final actualTake = _countWithinWeighted(takeLimit, maxBatchMaxWeighted);
+        final takeLimit =
+            _pending.length < targetMaxSents ? _pending.length : targetMaxSents;
+        final rawTake = _countWithinWeighted(takeLimit, targetMaxWeight);
+        final actualTake = _avoidOrphanTrailingHeading(rawTake, isLast: isLast);
         double sliceWeight = 0.0;
         for (int k = 0; k < actualTake; k++) {
           sliceWeight += _pending[k].weight;
@@ -543,7 +570,8 @@ class TextChunker {
 
         final int firstTier = _targetTierForEmitted(0);
         final takeLimit = _pending.length < firstTier ? _pending.length : firstTier;
-        final actualTake = _countWithinChars(takeLimit, firstChunkMaxChars);
+        final rawTake = _countWithinChars(takeLimit, firstChunkMaxChars);
+        final actualTake = _avoidOrphanTrailingHeading(rawTake, isLast: isLast);
         final slice = _pending.sublist(0, actualTake);
         _pending.removeRange(0, actualTake);
         final chunk = _buildChunk(slice, isEndOfBlock: isLast && _pending.isEmpty);
@@ -554,7 +582,7 @@ class TextChunker {
         continue;
       }
 
-      // 第二塊起：串流中依階梯句數 [30, 90...] 或 720 字提前切塊
+      // 第二塊起：串流中依階梯句數 [50, 100...] 或 1300 字提前切塊
       final int currentTier = _targetTierForEmitted(_emittedCount);
       if (!isLast &&
           _pending.length < currentTier &&
@@ -562,7 +590,7 @@ class TextChunker {
         break;
       }
 
-      // 50% 尾巴合併（上限 680 字防 TTS 逾時／TPM 爆表）；超出則依 600 字上限分塊
+      // 50% 尾巴合併（上限 1250 字防 TTS 逾時／TPM 爆表）；超出則依 1000 字上限分塊
       final int tailAbsorbLimit = (currentTier * 1.5).round();
       if (isLast &&
           _pending.length <= tailAbsorbLimit &&
@@ -577,7 +605,8 @@ class TextChunker {
         break;
       }
 
-      final actualTake = _countWithinChars(_pending.length, normalChunkMaxChars);
+      final rawTake = _countWithinChars(_pending.length, normalChunkMaxChars);
+      final actualTake = _avoidOrphanTrailingHeading(rawTake, isLast: isLast);
       final slice = _pending.sublist(0, actualTake);
       _pending.removeRange(0, actualTake);
       final chunk = _buildChunk(slice, isEndOfBlock: isLast && _pending.isEmpty);
@@ -588,6 +617,20 @@ class TextChunker {
     }
 
     return emitted;
+  }
+
+  /// 精準孤兒標題防呆：非末塊切片（且大於 1 句）若末句為無句末標點之獨立短標題（<= 50 字），
+  /// 退回 1 句將該標題保留至下一塊開頭，避免標題與內文分離在不同音訊檔。
+  int _avoidOrphanTrailingHeading(int actualTake, {required bool isLast}) {
+    final isNonFinalSlice = !isLast || actualTake < _pending.length;
+    if (!isNonFinalSlice || actualTake <= 1) return actualTake;
+    final last = _pending[actualTake - 1];
+    if (last.breakAfter &&
+        !_endsWithTerminalPunct(last.text) &&
+        last.text.length <= 50) {
+      return actualTake - 1;
+    }
+    return actualTake;
   }
 
   int _countWithinChars(int takeLimit, int maxChars) {

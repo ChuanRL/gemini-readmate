@@ -103,9 +103,14 @@ class ModelSelectorService {
     return _semVerKey(v);
   }
 
-  /// 淘汰全部 < 3.0 舊世代（含 1.x / 2.0 / 2.5，自動排除已 404 或即將停機的舊模型）
+  /// 淘汰視覺模型 < 3.0 舊世代（含 1.x / 2.0 / 2.5）
   static bool _isDeprecatedVersion(({int major, int minor, int patch}) v) {
     return v.major < 3;
+  }
+
+  /// TTS 專用下限：保留 >= 2.5（含 3.1 / 2.5 作備援排於 3.8 之後），僅淘汰 < 2.5
+  static bool _isDeprecatedTtsVersion(({int major, int minor, int patch}) v) {
+    return v.major < 2 || (v.major == 2 && v.minor < 5);
   }
 
   static bool _isVisionModel(Map<String, dynamic> modelJson, int validKeyCount) {
@@ -233,8 +238,7 @@ class ModelSelectorService {
   static List<String> selectTtsModel(List<dynamic> models, {void Function(String)? onLog}) {
     if (models.isEmpty) throw Exception('No models available');
 
-    Map<String, double> modernTtsModels = {};
-    Map<String, double> legacyFallbackTtsModels = {};
+    Map<String, double> ttsModels = {};
     for (var m in models) {
       if (m is! Map<String, dynamic>) continue;
       final List methods = m['supportedGenerationMethods'] ?? [];
@@ -248,27 +252,25 @@ class ModelSelectorService {
 
       final modelName = _stripModelsPrefix(name);
       final v = _extractSemVer(modelName);
-      if (_isDeprecatedVersion(v)) continue;
+      if (_isDeprecatedTtsVersion(v)) continue;
 
       final int? vKey = resolveSemVerKey(modelName);
       if (vKey == null) continue;
 
+      // 依版號降序排序：同版 non-lite > lite，GA > preview/experimental
       double score = vKey * 10.0;
+      if (!modelName.contains('lite')) {
+        score += 0.2;
+      }
       if (name.contains('preview') || name.contains('experimental')) {
-        score -= 1.0;
+        score -= 0.5;
       }
 
-      if (vKey >= 30800) {
-        modernTtsModels[modelName] = score;
-      } else {
-        legacyFallbackTtsModels[modelName] = score;
-      }
+      ttsModels[modelName] = score;
     }
 
-    // 優先僅回傳 >= 3.8 的 GA 新代長期主力 TTS；僅當全無 >= 3.8 時退回 3.0 <= v < 3.8 保底
-    final chosen = _filterPreviewsCoveredByGa(
-      modernTtsModels.isNotEmpty ? modernTtsModels : legacyFallbackTtsModels,
-    );
+    // 合併現代（>= 3.8）與備援（2.5–3.7）池，嚴格依版號由高到低排列
+    final chosen = _filterPreviewsCoveredByGa(ttsModels);
     return _sortAndLog(chosen, 'TTS', onLog);
   }
 

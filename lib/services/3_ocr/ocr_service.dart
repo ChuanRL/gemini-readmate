@@ -16,6 +16,26 @@ class OcrService {
   static final RegExp _zhuyinAnnotationPattern = RegExp(
     r'[\u3105-\u312F\u31A0-\u31BF]+[\u02D9\u02CA\u02C7\u02CB]?|(?<=[\u4E00-\u9FFF\u3400-\u4DBF])[\u02D9\u02CA\u02C7\u02CB]',
   );
+  static final RegExp _singlePageNumberPattern = RegExp(
+    r'^(?:[-–—·•\s]*(?:[Pp]\.?\s*)?\d{1,4}(?:\s*/\s*\d{1,4})?[-–—·•\s]*|第\s*\d{1,4}\s*[頁页])$',
+  );
+  static final RegExp _tocPageNumberResiduePattern = RegExp(
+    r'^[\d\s.\-–—·•/、，,:：]+$',
+  );
+  static final RegExp _digitTokenPattern = RegExp(r'\d+');
+
+  /// 判斷 OCR 文字塊是否為純頁碼或目錄頁碼殘列（如 `47`、`- 12 -`、`111 114 117 ... 126 28`）。
+  @visibleForTesting
+  static bool isPageNumberNoise(String text) {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) return false;
+    if (_singlePageNumberPattern.hasMatch(trimmed)) return true;
+    if (_tocPageNumberResiduePattern.hasMatch(trimmed)) {
+      final tokenCount = _digitTokenPattern.allMatches(trimmed).length;
+      if (tokenCount >= 2) return true;
+    }
+    return false;
+  }
 
   static final RegExp _whitespacePattern = RegExp(r'\s+');
   static final RegExp _punctuationPattern = RegExp(
@@ -282,13 +302,28 @@ class OcrService {
         List<Map<String, dynamic>> blocks,
         bool isQuotaExceeded,
         bool isCancelled,
+        bool isPageNumberOnly,
       })?>.filled(totalChunks, null);
 
+      final heldNoiseBlocks = <List<Map<String, dynamic>>>[];
       int nextIndexToEmit = 0;
       int emittedIndex = 0;
       int quotaExceededCount = 0;
       bool hasEmittedBlocks = false;
       bool cancelled = false;
+
+      void emitBlocks(List<Map<String, dynamic>> blocks) {
+        hasEmittedBlocks = true;
+        final currentEmitIdx = emittedIndex++;
+        if (!controller.isClosed) {
+          controller.add({
+            'isBook': true,
+            'blocks': blocks,
+            'chunkIndex': currentEmitIdx,
+            'totalChunks': totalChunks,
+          });
+        }
+      }
 
       void drainReady() {
         while (!cancelled &&
@@ -305,16 +340,13 @@ class OcrService {
             continue;
           }
           if (item.blocks.isNotEmpty) {
-            hasEmittedBlocks = true;
-            final currentEmitIdx = emittedIndex++;
-            if (!controller.isClosed) {
-              controller.add({
-                'isBook': true,
-                'blocks': item.blocks,
-                'chunkIndex': currentEmitIdx,
-                'totalChunks': totalChunks,
-              });
+            if (item.isPageNumberOnly && totalChunks > 1) {
+              // 僅在頁面確定仍有其他有效正文區塊時過濾純頁碼／目錄頁碼殘列
+              heldNoiseBlocks.add(item.blocks);
+              onLog?.call('🧹 [OCR 濾除] 暫緩疑似頁碼殘列區塊，待確認本頁是否另有正文');
+              continue;
             }
+            emitBlocks(item.blocks);
           }
         }
       }
@@ -412,6 +444,7 @@ class OcrService {
 
           final cleanText = sanitizeOcrText(chosenText).trim();
           final List<Map<String, dynamic>> chunkBlocks = [];
+          final bool pageNumberOnly = isPageNumberNoise(cleanText);
           if (cleanText.toUpperCase() != '[NO_TEXT]' && cleanText.isNotEmpty) {
             chunkBlocks.add({
               'block_type': 'STORY_TEXT',
@@ -426,17 +459,28 @@ class OcrService {
             blocks: chunkBlocks,
             isQuotaExceeded: false,
             isCancelled: false,
+            isPageNumberOnly: pageNumberOnly,
           );
         } catch (e) {
           if (_isCancel(e)) {
             onLog?.call('⏹️ Chunk ${i + 1} 已取消');
-            results[i] = (blocks: const [], isQuotaExceeded: false, isCancelled: true);
+            results[i] = (
+              blocks: const [],
+              isQuotaExceeded: false,
+              isCancelled: true,
+              isPageNumberOnly: false,
+            );
             cancelled = true;
             return;
           }
           final isQuota = e.toString().contains('QUOTA_EXCEEDED');
           onLog?.call('❌ Chunk ${i + 1} 解析失敗 ($e)');
-          results[i] = (blocks: const [], isQuotaExceeded: isQuota, isCancelled: false);
+          results[i] = (
+            blocks: const [],
+            isQuotaExceeded: isQuota,
+            isCancelled: false,
+            isPageNumberOnly: false,
+          );
         }
 
         drainReady();
@@ -457,6 +501,15 @@ class OcrService {
       }
 
       drainReady();
+
+      if (!hasEmittedBlocks && heldNoiseBlocks.isNotEmpty) {
+        // 全頁皆無其他正文時才保守釋出，避免空白誤報
+        for (final blocks in heldNoiseBlocks) {
+          emitBlocks(blocks);
+        }
+      } else if (heldNoiseBlocks.isNotEmpty) {
+        onLog?.call('🧹 [OCR 濾除] 已丟棄 ${heldNoiseBlocks.length} 個純頁碼／目錄殘列區塊');
+      }
 
       if (!hasEmittedBlocks && quotaExceededCount > 0) {
         if (!controller.isClosed) {

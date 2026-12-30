@@ -173,14 +173,16 @@ void main() {
   });
 
   group('ModelSelectorService.selectTtsModel', () {
-    test('prefers >= 3.8 TTS, filters pro/legacy/GA-covered preview and falls back to 3.0-3.7 only when no >= 3.8 exists', () {
+    test('keeps 3.8, 3.1 and 2.5 TTS ordered descending (non-lite > lite, GA > preview) while dropping pro and <2.5', () {
       final models = [
         _model('models/gemini-3.10-flash-tts'),
         _model('models/gemini-3.8-flash-tts'),
         _model('models/gemini-3.8-flash-tts-preview'),
+        _model('models/gemini-3.8-flash-lite-tts'),
         _model('models/gemini-3.1-flash-tts-preview'),
         _model('models/gemini-3.8-pro-tts'),
         _model('models/gemini-2.5-flash-tts'),
+        _model('models/gemini-2.5-flash-preview-tts'),
         _model('models/gemini-2.0-flash-tts'),
         _model('models/gemini-1.5-flash-tts'),
         _model('models/gemini-4.0-flash-tts', methods: const ['countTokens']),
@@ -189,14 +191,10 @@ void main() {
       expect(ModelSelectorService.selectTtsModel(models), [
         'gemini-3.10-flash-tts',
         'gemini-3.8-flash-tts',
-      ]);
-
-      final legacy3xOnly = [
-        _model('models/gemini-3.1-flash-tts-preview'),
-        _model('models/gemini-2.5-flash-tts'),
-      ];
-      expect(ModelSelectorService.selectTtsModel(legacy3xOnly), [
+        'gemini-3.8-flash-lite-tts',
         'gemini-3.1-flash-tts-preview',
+        'gemini-2.5-flash-tts',
+        'gemini-2.5-flash-preview-tts',
       ]);
     });
   });

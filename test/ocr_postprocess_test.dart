@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:gemini_readmate/services/2_crop/crop_service.dart';
 import 'package:gemini_readmate/services/3_ocr/ocr_service.dart';
 
 void main() {
@@ -122,6 +123,32 @@ void main() {
         OcrService.sanitizeOcrText('Café, naïve, über, español — مرحبا بالعالم!'),
         'Café, naïve, über, español — مرحبا بالعالم!',
       );
+    });
+  });
+
+  group('Round 4 edge-sliver & page-number noise filters', () {
+    test('CropService.filterEdgeSliverBoxes removes extreme narrow margin strip without hurting tilted spreads or bottom text', () {
+      final boxes = <List<int>>[
+        [282, 0, 632, 65], // 左緣窄條殘框（width=65, height=350 >= 2.5*65）
+        [120, 140, 880, 910], // 主內文大框
+        [890, 150, 995, 920], // 底部正常未完句（width=770，不應誤刪）
+      ];
+      final filtered = CropService.filterEdgeSliverBoxes(boxes);
+      expect(filtered, hasLength(2));
+      expect(filtered, isNot(contains(boxes[0])));
+      expect(filtered, contains(boxes[2]));
+
+      // 單框絕不刪除
+      expect(CropService.filterEdgeSliverBoxes([boxes[0]]), hasLength(1));
+    });
+
+    test('OcrService.isPageNumberNoise identifies single page numbers and TOC digit residue rows', () {
+      expect(OcrService.isPageNumberNoise('47'), isTrue);
+      expect(OcrService.isPageNumberNoise('- 12 -'), isTrue);
+      expect(OcrService.isPageNumberNoise('第 15 頁'), isTrue);
+      expect(OcrService.isPageNumberNoise('111 114 117 120 123 126 28'), isTrue);
+      expect(OcrService.isPageNumberNoise('陽光灑在森林裡'), isFalse);
+      expect(OcrService.isPageNumberNoise('今天溫度 25°C 很舒服。'), isFalse);
     });
   });
 }

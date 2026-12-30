@@ -8,6 +8,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 import '../../services/gemini_service.dart';
 import '../../services/prompt_generator.dart';
+import '../../services/reading_session_store.dart';
 import '../../services/storage_service.dart';
 import '../../services/4_tts/audio_sentence_aligner.dart';
 import '../../services/4_tts/text_chunker.dart';
@@ -44,6 +45,7 @@ class _AudioChunk {
   final bool isTitle = false;
   final bool isEndOfBlock;
   String? audioFilePath;
+  String? savedAudioFileName;
   List<Duration> sentenceStarts = const [];
   Duration? audioDuration;
   bool isFetching = false;
@@ -61,7 +63,8 @@ class _AudioChunk {
         );
 }
 
-class _CameraReaderScreenState extends State<CameraReaderScreen> {
+class _CameraReaderScreenState extends State<CameraReaderScreen>
+    with WidgetsBindingObserver {
   CameraController? _controller;
   final AudioPlayer _audioPlayer = AudioPlayer();
   ReaderState _state = ReaderState.scanning;
@@ -119,6 +122,13 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
   bool _shareWasTruncated = false;
   String? _activeSharedFilePath;
 
+  // --- 單槽背景恢復狀態 ---
+  final ReadingSessionStore _sessionStore = ReadingSessionStore();
+  Duration _lastPosition = Duration.zero;
+  Duration? _pendingSeekPosition;
+  bool _needsColdStartLoad = false;
+  DateTime? _lastPersistTime;
+
   // --- 流水線 TTS 狀態機變數 ---
   final TextChunker _textChunker = TextChunker();
 
@@ -149,6 +159,7 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _shareExtractor = widget.shareExtractor ??
         ShareContentExtractor(
           pdfExtractor: const PdfrxTextExtractor(),
@@ -168,10 +179,10 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
         }
       });
     } else {
-      _initCameraWithPermission();
+      unawaited(_initColdStartOrCamera());
     }
 
-    // 監聽播放進度更新逐句高亮（僅於實際變動時通知局部重建）
+    // 監聽播放進度更新逐句高亮（僅於實際變動時通知局部重建）與 2 秒節流持久化
     _playerPositionSubscription = _audioPlayer.onPositionChanged.listen((Duration pos) {
       if (!mounted ||
           _state != ReaderState.reading ||
@@ -179,6 +190,13 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
           _currentPlayingIndex < 0 ||
           _currentPlayingIndex >= _chunks.length) {
         return;
+      }
+      _lastPosition = pos;
+      final now = DateTime.now();
+      if (_lastPersistTime == null ||
+          now.difference(_lastPersistTime!).inSeconds >= 2) {
+        _lastPersistTime = now;
+        unawaited(_persistCurrentSession());
       }
       final chunk = _chunks[_currentPlayingIndex];
       if (chunk.sentenceStarts.isEmpty) return;
@@ -233,7 +251,8 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
   void _cleanupChunkFiles(List<_AudioChunk> chunks) {
     for (final chunk in chunks) {
       final path = chunk.audioFilePath;
-      if (path != null) {
+      // last_reading_session/ 由 ReadingSessionStore.clear() 統一控管，避免 dispose 誤刪恢復檔
+      if (path != null && !path.contains('last_reading_session')) {
         try {
           final file = File(path);
           if (file.existsSync()) {
@@ -313,6 +332,114 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached ||
+        state == AppLifecycleState.hidden) {
+      unawaited(_persistCurrentSession());
+    }
+  }
+
+  ShareSourceType? _parseShareSourceType(String? name) {
+    if (name == null || name.isEmpty) return null;
+    for (final t in ShareSourceType.values) {
+      if (t.name == name) return t;
+    }
+    return null;
+  }
+
+  Future<void> _initColdStartOrCamera() async {
+    final saved = await _sessionStore.loadValidSession();
+    if (!mounted) return;
+    if (saved == null || widget.initialShare != null || _pageSessionId != 0) {
+      _initCameraWithPermission();
+      return;
+    }
+
+    final restoredChunks = <_AudioChunk>[];
+    for (final item in saved.chunks) {
+      final chunk = _AudioChunk(
+        text: item.text,
+        sentences: item.sentences,
+        paragraphBreakAfterIndices: item.paragraphBreakAfterIndices,
+        isEndOfBlock: item.isEndOfBlock,
+      );
+      chunk.isError = item.isError;
+      chunk.sentenceStarts =
+          item.sentenceStartsMs.map((ms) => Duration(milliseconds: ms)).toList();
+      chunk.audioDuration = item.audioDurationMs == null
+          ? null
+          : Duration(milliseconds: item.audioDurationMs!);
+      final savedName = item.audioFileName;
+      if (savedName != null && savedName.isNotEmpty) {
+        chunk.savedAudioFileName = savedName;
+        chunk.audioFilePath = await _sessionStore.resolveChunkAudioPath(savedName);
+        chunk.isReady = true;
+      }
+      restoredChunks.add(chunk);
+    }
+
+    if (!mounted || widget.initialShare != null || _pageSessionId != 0) return;
+
+    final resumePos = Duration(milliseconds: saved.positionMs);
+    setState(() {
+      _chunks
+        ..clear()
+        ..addAll(restoredChunks);
+      _displayText = saved.displayText;
+      _isShareMode = saved.isShareMode;
+      _shareTitle = saved.shareTitle;
+      _shareSourceType = _parseShareSourceType(saved.shareSourceTypeName);
+      _shareWasTruncated = saved.shareWasTruncated;
+      _isOcrFinished = true;
+      _isPageFinished = saved.isPageFinished;
+      _currentPlayingIndex = saved.isPageFinished ? -1 : saved.currentPlayingIndex;
+      _lastPosition = resumePos;
+      _pendingSeekPosition =
+          (!saved.isPageFinished && saved.positionMs > 0) ? resumePos : null;
+      _needsColdStartLoad = !saved.isPageFinished;
+      _isChunkPaused = !saved.isPageFinished;
+      _isChunkPlaying = false;
+      _state = ReaderState.paused;
+    });
+    _setHighlight(saved.highlightChunk, saved.highlightSentence, scroll: true);
+    _addDebugLog('♻️ 已恢復上次閱讀進度（按播放鍵 0 API 續播，按下一頁開啟相機）');
+  }
+
+  Future<void> _persistCurrentSession() async {
+    if (_chunks.isEmpty || _displayText.isEmpty) return;
+    final savedChunks = _chunks
+        .map(
+          (c) => SavedReadingChunk(
+            text: c.text,
+            sentences: c.sentences,
+            paragraphBreakAfterIndices: c.paragraphBreakAfterIndices,
+            isEndOfBlock: c.isEndOfBlock,
+            audioFileName: c.savedAudioFileName,
+            sentenceStartsMs: c.sentenceStarts.map((d) => d.inMilliseconds).toList(),
+            audioDurationMs: c.audioDuration?.inMilliseconds,
+            isError: c.isError,
+          ),
+        )
+        .toList();
+    final session = SavedReadingSession(
+      displayText: _displayText,
+      chunks: savedChunks,
+      isShareMode: _isShareMode,
+      shareTitle: _shareTitle,
+      shareSourceTypeName: _shareSourceType?.name,
+      shareWasTruncated: _shareWasTruncated,
+      isPageFinished: _isPageFinished,
+      currentPlayingIndex: _currentPlayingIndex < 0 ? 0 : _currentPlayingIndex,
+      positionMs: _isPageFinished ? 0 : _lastPosition.inMilliseconds,
+      highlightChunk: _activeHighlight.value.chunk,
+      highlightSentence: _activeHighlight.value.sentence,
+    );
+    await _sessionStore.save(session);
+  }
+
+  @override
   void didUpdateWidget(covariant CameraReaderScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
     final incoming = widget.initialShare;
@@ -337,6 +464,10 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
     final oldChunks = List<_AudioChunk>.from(_chunks);
     _chunks.clear();
     _currentPlayingIndex = -1;
+    _lastPosition = Duration.zero;
+    _pendingSeekPosition = null;
+    _needsColdStartLoad = false;
+    unawaited(_sessionStore.clear());
     final previousSharedFile = _activeSharedFilePath;
     if (previousSharedFile != null && previousSharedFile != payload.filePath) {
       _activeSharedFilePath = null;
@@ -404,6 +535,10 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
     _prefetchSessionId = null;
     _prefetchPending = false;
     _currentPlayingIndex = -1;
+    _lastPosition = Duration.zero;
+    _pendingSeekPosition = null;
+    _needsColdStartLoad = false;
+    unawaited(_sessionStore.clear());
     _setHighlight(-1, -1);
     _activeSharedFilePath = payload.filePath;
 
@@ -542,6 +677,10 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
               _setHighlight(-1, -1);
               _audioPlayer.stop();
               GeminiService.cancelRequest();
+              _lastPosition = Duration.zero;
+              _pendingSeekPosition = null;
+              _needsColdStartLoad = false;
+              unawaited(_sessionStore.clear());
               final staleShareFile = _activeSharedFilePath;
               _activeSharedFilePath = null;
               unawaited(AndroidShareBridge.cleanupSharedFile(staleShareFile));
@@ -701,6 +840,10 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
       _prefetchSessionId = null;
       _prefetchPending = false;
       _currentPlayingIndex = -1;
+      _lastPosition = Duration.zero;
+      _pendingSeekPosition = null;
+      _needsColdStartLoad = false;
+      unawaited(_sessionStore.clear());
       _setHighlight(-1, -1);
 
       setState(() {
@@ -1043,9 +1186,15 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
                     chunk.audioDuration = wavDuration;
                     chunk.sentenceStarts = alignedStarts;
                     chunk.audioFilePath = file.path;
+                    chunk.savedAudioFileName = await _sessionStore.copyChunkAudio(
+                      sourcePath: file.path,
+                      chunkIndex: i,
+                      extension: ext,
+                    );
                     chunk.isReady = true;
                     chunk.isFetching = false;
                     pendingTempFilePath = null;
+                    unawaited(_persistCurrentSession());
                     _addDebugLog('✅ Chunk ${i + 1} 下載完成 (${stopwatch.elapsedMilliseconds}ms)');
 
                     // 如果目前處於朗讀狀態，且未在起播／播放中，且正是下一個待播區塊，立刻播放！
@@ -1119,8 +1268,12 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
       _isPageFinished = true;
       _isChunkPlaying = false;
       _isChunkPaused = false;
+      _lastPosition = Duration.zero;
+      _pendingSeekPosition = null;
+      _needsColdStartLoad = false;
       _setHighlight(-1, -1);
       setState(() => _state = ReaderState.paused);
+      unawaited(_persistCurrentSession());
       return;
     }
 
@@ -1151,6 +1304,10 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
 
         _addDebugLog('▶️ 開始播放 Chunk ${nextChunkIndex + 1} (${fileSize}B)');
         await _audioPlayer.play(DeviceFileSource(nextChunk.audioFilePath!));
+        _lastPosition = Duration.zero;
+        _pendingSeekPosition = null;
+        _needsColdStartLoad = false;
+        unawaited(_persistCurrentSession());
 
         // 起播瞬間競態防護：防止使用者於 play() 尚未完成時按暫停或換頁導致狀態撕裂
         if (!mounted || sessionId != _pageSessionId) {
@@ -1240,7 +1397,28 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
         _isChunkPaused = false;
         _isChunkPlaying = true;
         try {
-          await _audioPlayer.resume();
+          if (_needsColdStartLoad) {
+            final idx = _currentPlayingIndex < 0 ? 0 : _currentPlayingIndex;
+            final resumePath =
+                (idx >= 0 && idx < _chunks.length) ? _chunks[idx].audioFilePath : null;
+            if (resumePath == null || !File(resumePath).existsSync()) {
+              _isChunkPlaying = false;
+              _needsColdStartLoad = false;
+              _pendingSeekPosition = null;
+              unawaited(_sessionStore.clear());
+              _addDebugLog('⚠️ 上次音訊檔已遺失，請按下一頁重新掃描');
+              return;
+            }
+            final startAt = _pendingSeekPosition;
+            _needsColdStartLoad = false;
+            _pendingSeekPosition = null;
+            await _audioPlayer.play(
+              DeviceFileSource(resumePath),
+              position: startAt,
+            );
+          } else {
+            await _audioPlayer.resume();
+          }
           if (!mounted || sessionId != _pageSessionId) {
             await _audioPlayer.stop();
             return;
@@ -1280,6 +1458,7 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
       _isChunkPaused = wasPlaying;
       setState(() => _state = ReaderState.paused);
       await _audioPlayer.pause();
+      unawaited(_persistCurrentSession());
     }
   }
 
@@ -1297,6 +1476,10 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
     _textChunker.reset();
     _setHighlight(-1, -1);
     final oldChunks = List<_AudioChunk>.from(_chunks);
+    _lastPosition = Duration.zero;
+    _pendingSeekPosition = null;
+    _needsColdStartLoad = false;
+    unawaited(_sessionStore.clear());
     final staleShareFile = _activeSharedFilePath;
     _activeSharedFilePath = null;
     unawaited(AndroidShareBridge.cleanupSharedFile(staleShareFile));
@@ -1327,6 +1510,7 @@ class _CameraReaderScreenState extends State<CameraReaderScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     if (_controller?.value.isStreamingImages ?? false) {
       try {
         _controller?.stopImageStream().catchError((_) {});

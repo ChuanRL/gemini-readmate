@@ -385,8 +385,11 @@ class ShareContentExtractor {
             connectTimeout: const Duration(seconds: 12),
             receiveTimeout: const Duration(seconds: 15),
             headers: const <String, String>{
-              'User-Agent': 'GeminiReadMate/0.7.5 (Reading Assistant)',
-              'Accept': 'text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5',
+              'User-Agent':
+                  'Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Mobile Safari/537.36',
+              'Accept':
+                  'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
+              'Accept-Language': 'zh-TW,zh;q=0.9,en-US;q=0.8,en;q=0.7',
             },
           ),
           onReceiveProgress: (received, total) {

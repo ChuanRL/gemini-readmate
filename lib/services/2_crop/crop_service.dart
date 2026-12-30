@@ -1,11 +1,48 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart';
+
 import '../1_rotation/rotation_service.dart';
 import '../core/gemini_api_client.dart';
 import '../dto/pipeline_dtos.dart';
 
 class CropService {
+  /// 幾何邊緣窄框過濾（不依賴書脊位置，不誤殺拍歪雙頁與底部正常未完句）：
+  /// 僅在 `boxes.length > 1` 時生效，移除貼左右極緣（`xmin <= 10` 或 `xmax >= 990`）、
+  /// 寬度 `<= 80` 且面積 `< 主最大框面積 * 0.15`，同時屬細長豎條（`height >= width * 2.5`）
+  /// 或極小邊角塊（`area < 15000`）之殘頁雜訊框。
+  @visibleForTesting
+  static List<List<int>> filterEdgeSliverBoxes(
+    List<List<int>> boxes, {
+    void Function(String)? onLog,
+  }) {
+    if (boxes.length <= 1) return boxes;
+    int maxArea = 0;
+    for (final b in boxes) {
+      final area = (b[2] - b[0]).abs() * (b[3] - b[1]).abs();
+      if (area > maxArea) maxArea = area;
+    }
+    if (maxArea <= 0) return boxes;
+
+    final kept = <List<int>>[];
+    for (final b in boxes) {
+      final height = (b[2] - b[0]).abs();
+      final width = (b[3] - b[1]).abs();
+      final area = height * width;
+      final touchesEdge = b[1] <= 10 || b[3] >= 990;
+      final isEdgeSliver = touchesEdge &&
+          width <= 80 &&
+          area < maxArea * 0.15 &&
+          (height >= width * 2.5 || area < 15000);
+      if (isEdgeSliver) {
+        onLog?.call('🧹 [防護機制] 略過邊緣窄條殘框: $b');
+        continue;
+      }
+      kept.add(b);
+    }
+    return kept.isEmpty ? boxes : kept;
+  }
   static Future<CropResult> performLayoutAndCrop({
     required Uint8List imageBytes,
     required RotationResult rotationResult,
@@ -181,6 +218,8 @@ Respond ONLY with JSON using coordinate ranges 0 to 1000.
           }
         }
         // --- [防護結束] ---
+
+        modelTextBoxes = filterEdgeSliverBoxes(modelTextBoxes, onLog: onLog);
 
         onLog?.call('✅ Layout 解析完成，共 ${modelTextBoxes.length} 個區塊。');
         for (int i = 0; i < modelTextBoxes.length; i++) {

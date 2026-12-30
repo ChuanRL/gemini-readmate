@@ -270,7 +270,7 @@ void main() {
   group('GeminiApiClient 3-track key cursors and mixed-error handling', () {
     void installStub(_StubResponder responder, {List<String> keys = const ['key-1', 'key-2']}) {
       GeminiApiClient.debugKeysProvider = () async => keys;
-      GeminiApiClient.debugDioFactory = ({void Function(String)? onLog, Duration receiveTimeout = const Duration(seconds: 120)}) {
+      GeminiApiClient.debugDioFactory = ({void Function(String)? onLog, Duration receiveTimeout = const Duration(seconds: 180)}) {
         final dio = Dio(BaseOptions(receiveTimeout: receiveTimeout));
         dio.httpClientAdapter = _FakeHttpClientAdapter(responder);
         return dio;
@@ -566,7 +566,9 @@ void main() {
 
     test('TTS RPM 429 retry does NOT trigger 5m transient penalty', () async {
       int calls = 0;
-      installStub((apiKey, modelName, _) {
+      Duration? ttsReceiveTimeout;
+      installStub((apiKey, modelName, options) {
+        ttsReceiveTimeout = options.receiveTimeout;
         calls++;
         if (calls == 1) {
           return (
@@ -594,6 +596,7 @@ void main() {
         dataBuilder: (_) => {'contents': []},
       );
       expect(resp.statusCode, 200);
+      expect(ttsReceiveTimeout, const Duration(seconds: 180));
       expect(calls, 2);
       expect(GeminiApiClient.debugIsModelPenalized('gemini-3.8-flash-tts'), isFalse);
     });
@@ -627,7 +630,7 @@ void main() {
   group('Batch 7D: level-scoped circuit breaker, MEDIUM 25s timeout, and staggered hedging', () {
     void installAsyncStub(_AsyncStubResponder responder, {List<String> keys = const ['key-1', 'key-2']}) {
       GeminiApiClient.debugKeysProvider = () async => keys;
-      GeminiApiClient.debugDioFactory = ({void Function(String)? onLog, Duration receiveTimeout = const Duration(seconds: 120)}) {
+      GeminiApiClient.debugDioFactory = ({void Function(String)? onLog, Duration receiveTimeout = const Duration(seconds: 180)}) {
         final dio = Dio(BaseOptions(receiveTimeout: receiveTimeout));
         dio.httpClientAdapter = _FakeAsyncHttpClientAdapter(responder);
         return dio;
@@ -1076,7 +1079,7 @@ void main() {
       GeminiApiClient.debugHedgeDelay = const Duration(milliseconds: 25);
       final logs = <String>[];
       GeminiApiClient.debugKeysProvider = () async => const ['key-1'];
-      GeminiApiClient.debugDioFactory = ({void Function(String)? onLog, Duration receiveTimeout = const Duration(seconds: 120)}) {
+      GeminiApiClient.debugDioFactory = ({void Function(String)? onLog, Duration receiveTimeout = const Duration(seconds: 180)}) {
         final dio = GeminiApiClient.createDio(onLog: onLog, receiveTimeout: receiveTimeout);
         dio.httpClientAdapter = _FakeAsyncHttpClientAdapter((apiKey, modelName, options, cancelFuture) {
           if (modelName == 'model-a') {
@@ -1129,7 +1132,7 @@ void main() {
 
       final logs = <String>[];
       GeminiApiClient.debugKeysProvider = () async => const [fakeGoogleKey];
-      GeminiApiClient.debugDioFactory = ({void Function(String)? onLog, Duration receiveTimeout = const Duration(seconds: 120)}) {
+      GeminiApiClient.debugDioFactory = ({void Function(String)? onLog, Duration receiveTimeout = const Duration(seconds: 180)}) {
         final dio = GeminiApiClient.createDio(onLog: onLog, receiveTimeout: receiveTimeout);
         dio.httpClientAdapter = _FakeAsyncHttpClientAdapter((apiKey, modelName, options, cancelFuture) async {
           throw DioException(
